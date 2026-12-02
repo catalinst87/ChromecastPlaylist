@@ -23,9 +23,11 @@ def test_metainfo_matches_version_and_parses() -> None:
     assert versions[0] == chromecastplaylist.__version__ and "0.1.0" in versions
 
 
-def test_readme_badge_matches_version() -> None:
+def test_readme_version_matches() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
-    assert f"[![Version {chromecastplaylist.__version__}](assets/badges/version.png)]" in readme
+    assert "](assets/badges/version.svg)" in readme
+    badge = Path("assets/badges/version.svg").read_text(encoding="utf-8")
+    assert f">{chromecastplaylist.__version__}</text>" in badge
 
 
 @pytest.mark.parametrize(
@@ -62,10 +64,11 @@ def _seed_repo(root: Path) -> None:
         "</component>\n",
         encoding="utf-8",
     )
-    (root / "README.md").write_text(
-        "[![Version 1.0.5](assets/badges/version.png)](src/chromecastplaylist/__init__.py)\n",
-        encoding="utf-8",
-    )
+    (root / "assets/badges/icons").mkdir(parents=True)
+    for icon in ("python", "linux", "windows"):
+        (root / f"assets/badges/icons/{icon}.svg").write_text(
+            '<svg><path d="M0 0h24v24H0z"/></svg>', encoding="utf-8"
+        )
     (root / "assets/docs").mkdir(parents=True)
     (root / "assets/docs/api.md").write_text('`{"version": "1.0.5"}`\n', encoding="utf-8")
     (root / "packaging/docs").mkdir(parents=True)
@@ -81,21 +84,18 @@ def _seed_repo(root: Path) -> None:
 
 def test_bump_updates_all_files_and_is_idempotent_on_metainfo(tmp_path: Path) -> None:
     _seed_repo(tmp_path)
-    version, touched = bump_version.bump(
-        "patch", root=tmp_path, release_date="2026-12-02", update_badge=False
-    )
+    version, touched = bump_version.bump("patch", root=tmp_path, release_date="2026-12-02")
     assert version == "1.0.6"
     assert Path("src/chromecastplaylist/__init__.py") in touched
-    assert Path("README.md") in touched
+    assert Path("assets/badges/version.svg") in touched
     assert 'version="1.0.6" date="2026-12-02"' in (
         tmp_path / "data/linux/io.github.chromecastplaylist.ChromecastPlaylist.metainfo.xml"
     ).read_text(encoding="utf-8")
     assert 'version="1.0.5" date="2026-12-01"' in (
         tmp_path / "data/linux/io.github.chromecastplaylist.ChromecastPlaylist.metainfo.xml"
     ).read_text(encoding="utf-8")
-    assert "[![Version 1.0.6](assets/badges/version.png)]" in (tmp_path / "README.md").read_text(
-        encoding="utf-8"
-    )
+    badge = (tmp_path / "assets/badges/version.svg").read_text(encoding="utf-8")
+    assert ">1.0.6</text>" in badge and 'fill="#fff"' in badge
     assert '"version": "1.0.6"' in (tmp_path / "assets/docs/api.md").read_text(encoding="utf-8")
     assert "ChromecastPlaylist-1.0.6-x86_64.AppImage" in (
         tmp_path / "packaging/docs/linux.md"
@@ -105,19 +105,8 @@ def test_bump_updates_all_files_and_is_idempotent_on_metainfo(tmp_path: Path) ->
     ).read_text(encoding="utf-8")
 
     # Re-running with the same version updates the date without duplicating the <release> entry.
-    bump_version.bump("1.0.6", root=tmp_path, release_date="2026-12-03", update_badge=False)
+    bump_version.bump("1.0.6", root=tmp_path, release_date="2026-12-03")
     metainfo = tmp_path / "data/linux/io.github.chromecastplaylist.ChromecastPlaylist.metainfo.xml"
     root_el = ET.parse(metainfo).getroot()  # noqa: S314 - temp test file
     releases = [(r.get("version"), r.get("date")) for r in root_el.iter("release")]
     assert releases == [("1.0.6", "2026-12-03"), ("1.0.5", "2026-12-01")]
-
-
-def test_bump_renders_valid_png_badge(tmp_path: Path) -> None:
-    _seed_repo(tmp_path)
-    version, touched = bump_version.bump(
-        "1.12.3", root=tmp_path, release_date="2026-12-02", update_badge=True
-    )
-    assert version == "1.12.3"
-    badge = tmp_path / "assets/badges/version.png"
-    assert Path("assets/badges/version.png") in touched
-    assert badge.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")

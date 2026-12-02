@@ -3,13 +3,17 @@
 **Cast local videos to your TV.** Build a playlist, pick up where you left off, and control
 playback from your phone.
 
-[![Version 1.0.5](assets/badges/version.png)](src/chromecastplaylist/__init__.py)
-[![Status: Alpha](assets/badges/status.png)](#project-status)
-[![Python 3.12 or newer](assets/badges/python.png)](#requirements)
-[![Platforms: Linux and Windows (untested)](assets/badges/platform-linux-windows.png)](#flatpak-appimage-and-windows-installer)
-[![MIT license](assets/badges/license.png)](LICENSE)
+[![Version](assets/badges/version.svg)](src/chromecastplaylist/__init__.py) &nbsp;[![Status: alpha](assets/badges/status.svg)](#project-status) &nbsp;[![Python 3.12 or newer](assets/badges/python.svg)](#requirements) &nbsp;[![Platforms: Linux and Windows (untested)](assets/badges/platform.svg)](#flatpak-appimage-and-windows-installer) &nbsp;[![MIT license](assets/badges/license.svg)](LICENSE)
 
-[**Get started**](#install) · [Features](#features) · [Phone remote](#web-interface) · [CLI](#command-line) · [Help](#troubleshooting)
+<div align="center">
+
+| | | |
+| :--- | :--- | :--- |
+| [🚀 **Install**](#-install) | [✨ **Features**](#-features) | [📖 **User guide**](#-user-guide) |
+| [📱 **Web interface**](#-web-interface) | [🔧 **Troubleshooting**](#-troubleshooting) | [💻 **Command line**](#-command-line) |
+| [📡 **Device profiles**](#-create-and-share-a-device-profile) | [🔨 **Development**](#-development) | [🧱 **Built with**](#-built-with) |
+
+</div>
 
 ![ChromecastPlaylist in the dark Glass theme, casting Tears of Steel from the Friday Movie Night playlist](assets/screenshots/desktop-glass-dark.png)
 
@@ -23,7 +27,45 @@ playback from your phone.
 > Security review has been limited to the project’s own testing and review. Use it on a
 > trusted network.
 
-## Install
+## ✨ Features
+
+### 🎬 Playback
+
+&emsp;✅ **Cast local files** to a Chromecast or other Google Cast receiver, with no media server to set up.\
+&emsp;✅ **Automatic compatibility.** The app picks Direct, Remux, or Transcode per file. Click the mode badge to see why.\
+&emsp;✅ **Resume** each video where you stopped, or jump back with **Library → Continue**.\
+&emsp;✅ **Auto-advance** to the next item, with shuffle and repeat.\
+&emsp;✅ **Shutdown timer.** Arm **Shut down after current file** from the desktop or web remote, with a cancellable 30-second countdown.
+
+### 📋 Playlists
+
+&emsp;✅ Multiple playlists, switched from the title dropdown.\
+&emsp;✅ Drag to reorder. Drop files or folders onto the window.\
+&emsp;✅ Import and export M3U.\
+&emsp;✅ Library view with a Continue card.
+
+### 💬 Subtitles and audio
+
+&emsp;✅ Embedded tracks and sidecar files: SRT, ASS, SSA, WebVTT, and VobSub.\
+&emsp;✅ Text subtitles stream as WebVTT or burn in. Bitmap tracks (PGS, VobSub) burn in.\
+&emsp;✅ Preferred languages, plus subtitle timing and style controls.\
+&emsp;✅ Upload a subtitle file from the web remote.
+
+### 📱 Remote control
+
+&emsp;✅ **Phone or browser remote** with a QR code and PIN. Off by default.\
+&emsp;✅ Transport, volume, device switching, playlists, and track selection.\
+&emsp;✅ Browse only the library folders you allow.
+
+### 🖥️ Desktop
+
+&emsp;✅ Default and Glass themes, each in System, Light, or Dark.\
+&emsp;✅ System tray and MPRIS media keys on Linux.\
+&emsp;✅ Keyboard shortcuts for common actions.\
+&emsp;✅ Device profiling to test what your Chromecast can play.\
+&emsp;✅ Command-line tools: probe, plan, cast, play, and a headless mode.
+
+## 🚀 Install
 
 Start with a local copy of the source tree. Run the commands below from the repository root.
 ChromecastPlaylist is Linux-first. A Windows installer recipe is available for testing.
@@ -84,7 +126,7 @@ packaging guide for access to other folders, runtime details, and the AppImage b
 Inno Setup 6, and a bundled GPL FFmpeg build. The guide covers prerequisites, build steps,
 firewall rules, and the optional long paths setting. [Windows packaging](packaging/docs/windows.md)
 
-## User guide
+## 📖 User guide
 
 ### First cast
 
@@ -93,17 +135,6 @@ firewall rules, and the optional long paths setting. [Windows packaging](packagi
 2. **Add videos.** Use **+ Add** to add files, a folder, or an M3U playlist. You can also drag
    files onto the window.
 3. **Play.** Double-click a video. When it finishes, the next item starts automatically.
-
-### Features
-
-| Feature | What you can do |
-| --- | --- |
-| **Playlists and queue** | Switch playlists from the title dropdown, drag to reorder, import or export M3U, and shuffle or repeat the queue. |
-| **Resume** | Pick up where you left off in each video, or jump back to your last video from **Library → Continue**. |
-| **Subtitles and audio** | Choose embedded tracks or sidecar subtitles. Set preferred languages and adjust subtitle timing and style. |
-| **Playback compatibility** | Let the app choose Direct, Remux, or Transcode. Click the mode badge for the reason behind the choice. |
-| **Desktop controls** | Choose Default or Glass and System, Light, or Dark. On Linux, use the system tray and MPRIS media keys when available. |
-| **Shutdown timer** | Arm **Shut down after current file** from the desktop or web remote. Both show a cancellable 30-second countdown. |
 
 ### Desktop views and keyboard shortcuts
 
@@ -145,7 +176,7 @@ determines which playback mode the app uses.
 - **Remux** repackages compatible streams into a container the Chromecast accepts.
 - **Transcode** converts incompatible audio or video as needed with FFmpeg.
 
-## Web interface
+## 📱 Web interface
 
 Use your phone or another browser on the same network to control playback, switch devices,
 manage playlists, choose audio and subtitle tracks, or browse library folders you allow.
@@ -180,7 +211,7 @@ first generated. Pass `--pin DIGITS` with 4–12 digits to set your own, and pre
 | **Library folders** | Browsing is limited to the folders you add. Playback controls and existing playlists still work with an empty list. |
 | **Sessions** | Sessions last up to 30 days. Sign-out ends the current session. Changing the PIN or switching the remote off ends all sessions. Repeated wrong PINs trigger rate limiting. |
 
-## Troubleshooting
+## 🔧 Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
@@ -190,7 +221,7 @@ first generated. Pass `--pin DIGITS` with 4–12 digits to set your own, and pre
 | **FFmpeg is missing** | Install both `ffmpeg` and `ffprobe` or set the path in **Settings → Appearance → Advanced**. |
 | **Subtitle burn-in or HDR conversion fails** | `transcode_filter_missing` means a required filter is unavailable. Use WebVTT for text subtitles or a system FFmpeg with `libass` for text burn-in and `libzimg` for HDR-to-SDR conversion. |
 | **Slow start or high CPU** | Click the mode badge to check why the file is transcoding. Try **Fast** video quality or enable hardware video encoding under **Settings → Playback**. |
-| **Stutter or garbled playback** | Check the selected capability profile on the **Devices** page or [profile your receiver](#create-and-share-a-device-profile). |
+| **Stutter or garbled playback** | Check the selected capability profile on the **Devices** page or [profile your receiver](#-create-and-share-a-device-profile). |
 
 ### Network ports and firewall examples
 
@@ -238,7 +269,7 @@ to **Private** and update the rules if you change the ports.
 Flatpak puts its `config`, `data`, and `cache` folders under the app ID in `~/.var/app/`.
 Windows uses `%LOCALAPPDATA%\chromecastplaylist`.
 
-## Command line
+## 💻 Command line
 
 Run `chromecastplaylist` without arguments to open the desktop app. From a source checkout,
 prefix the commands with `uv run`.
@@ -269,7 +300,7 @@ which defaults to 20 GiB. Put both options before the subcommand.
 | `5` / `6` / `7` | FFmpeg unavailable / file unplayable / cast error |
 | `130` / `143` | Interrupted / terminated |
 
-## Create and share a device profile
+## 📡 Create and share a device profile
 
 Test which formats your Chromecast can play by watching short clips and confirming picture and
 sound for each one. The tool stops current playback before the test. Allow about five minutes.
@@ -285,7 +316,7 @@ sound for each one. The tool stops current playback before the test. Allow about
   name and IP address. [Device profile template](.github/ISSUE_TEMPLATE/device_profile.md) ·
   [Device compatibility matrix](assets/docs/device-matrix.md)
 
-## Development
+## 🔨 Development
 
 ```bash
 uv sync --locked
@@ -305,7 +336,7 @@ dependencies with `uv sync --extra windows`.
 [Web API](assets/docs/api.md) · [Test media fixtures](tests/fixtures/README.md) ·
 [Dependency manifest](pyproject.toml)
 
-## Built with
+## 🧱 Built with
 
 | Component | Role |
 | --- | --- |
@@ -318,7 +349,7 @@ dependencies with `uv sync --extra windows`.
 | [segno](https://github.com/heuer/segno) | QR codes for the web remote |
 | [dbus-fast](https://github.com/Bluetooth-Devices/dbus-fast) and [pywinrt](https://github.com/pywinrt/pywinrt) | Linux and optional Windows media integration |
 
-## License
+## 📄 License
 
 ChromecastPlaylist is released under the MIT license. PySide6 is used as an unmodified library,
 and FFmpeg runs as a separate program. [MIT license](LICENSE) ·

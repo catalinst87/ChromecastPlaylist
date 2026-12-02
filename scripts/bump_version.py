@@ -9,15 +9,14 @@ Usage::
 
 Updates ``src/chromecastplaylist/__init__.py`` (the single source of truth for the
 Python package, UI, CLI, web API and builds), adds a ``<release>`` entry to the
-AppStream metainfo, updates the README version badge and docs examples, and
-regenerates ``assets/badges/version.png``.
+AppStream metainfo, updates the docs examples, and regenerates the README badges in
+``assets/badges/``.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
-import os
 import re
 import sys
 from pathlib import Path
@@ -25,15 +24,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INIT_REL = Path("src/chromecastplaylist/__init__.py")
 METAINFO_REL = Path("data/linux/io.github.chromecastplaylist.ChromecastPlaylist.metainfo.xml")
-README_REL = Path("README.md")
-BADGE_REL = Path("assets/badges/version.png")
 API_DOC_REL = Path("assets/docs/api.md")
 LINUX_DOC_REL = Path("packaging/docs/linux.md")
 ISS_REL = Path("packaging/windows/chromecastplaylist.iss")
 
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 INIT_VERSION_RE = re.compile(r'^(__version__\s*=\s*")([^"]+)(")', re.MULTILINE)
-README_BADGE_RE = re.compile(r"(\[!\[Version )([^]]+)(\]\(assets/badges/version\.png\)\])")
+BADGE_DIR_REL = Path("assets/badges")
 RELEASES_OPEN_RE = re.compile(r"([ \t]*<releases>\n)([ \t]*)")
 API_VERSION_RE = re.compile(r'("version": ")(\d+\.\d+\.\d+)(")')
 APPIMAGE_VERSION_RE = re.compile(r"(ChromecastPlaylist-)(\d+\.\d+\.\d+)(-x86_64\.AppImage)")
@@ -96,50 +93,94 @@ def _update_metainfo(path: Path, version: str, release_date: str) -> bool:
     return True
 
 
-def render_badge(output: Path, version: str) -> None:
-    """Render ``assets/badges/version.png`` for ``version`` using Qt offscreen."""
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtCore import QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath
-    from PySide6.QtWidgets import QApplication
+# README badges, one SVG per badge (assets/badges/<label>.svg) so each can be a link.
+# Each badge is (label, segments); a segment is (text, colour, icon). Icons live in
+# assets/badges/icons: python and linux are Simple Icons (CC0), windows is a plain pane grid.
+BADGES: tuple[tuple[str, tuple[tuple[str, str, str | None], ...]], ...] = (
+    ("version", (("{version}", "#0f766e", None),)),
+    ("status", (("alpha", "#c2410c", None),)),
+    ("python", (("3.12+", "#3776ab", "python"),)),
+    ("platform", (("Linux", "#9a6700", "linux"), ("Windows (untested)", "#0067b8", "windows"))),
+    ("license", (("MIT", "#2f8132", None),)),
+)
+_NARROW = set("fijlrtI.,:;!|' ()")
+_WIDE = set("mwMW")
 
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
 
-    font = QFont("DejaVu Sans")
-    font.setPixelSize(11)
-    metrics = QFontMetrics(font)
+def _text_width(text: str) -> int:
+    """Approximate width of ``text`` in 11px Verdana; ``textLength`` makes it exact in the SVG."""
+    width = 0.0
+    for ch in text:
+        if ch in _NARROW:
+            width += 3.9
+        elif ch in _WIDE:
+            width += 10.0
+        elif ch.isupper():
+            width += 7.6
+        else:
+            width += 6.8
+    return round(width)
 
-    height = 22
-    radius = 4.0
-    left_width = 56
-    right_width = max(44, metrics.horizontalAdvance(version) + 16)
-    width = left_width + right_width
 
-    image = QImage(width, height, QImage.Format.Format_ARGB32)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-
-    clip = QPainterPath()
-    clip.addRoundedRect(QRectF(0, 0, width, height), radius, radius)
-    painter.setClipPath(clip)
-    painter.fillRect(0, 0, left_width, height, QColor("#242e3b"))
-    painter.fillRect(left_width, 0, right_width, height, QColor("#0f766e"))
-
-    painter.setFont(font)
-    painter.setPen(QColor("#f8fafc"))
-    painter.drawText(QRectF(0, 0, left_width, height), Qt.AlignmentFlag.AlignCenter, "version")
-    painter.drawText(
-        QRectF(left_width, 0, right_width, height), Qt.AlignmentFlag.AlignCenter, version
+def badge_svg(
+    label: str, segments: list[tuple[str, str, str | None]], x0: int = 0, uid: int = 0
+) -> tuple[int, str]:
+    """Return ``(width, markup)`` for one flat badge at ``x0``: grey label, coloured segments."""
+    lw = _text_width(label) + 12
+    rects = [f'<rect x="{x0}" width="{lw}" height="20" fill="#555"/>']
+    parts = [f'<text x="{x0 + lw / 2}" y="14" textLength="{lw - 12}">{label}</text>']
+    icons = []
+    x = x0 + lw
+    for text, colour, icon_path in segments:
+        icon_w = 17 if icon_path else 0
+        tw = _text_width(text)
+        sw = tw + 12 + icon_w
+        rects.append(f'<rect x="{x}" width="{sw}" height="20" fill="{colour}"/>')
+        if icon_path:
+            icons.append(
+                f'<g transform="translate({x + 6} 3) scale(0.5833)"><path d="{icon_path}"/></g>'
+            )
+        parts.append(f'<text x="{x + icon_w + 6 + tw / 2}" y="14" textLength="{tw}">{text}</text>')
+        x += sw
+    markup = (
+        f'<clipPath id="r{uid}"><rect x="{x0}" width="{x - x0}" height="20" rx="3"/></clipPath>'
+        f'<g clip-path="url(#r{uid})">{"".join(rects)}</g>'
+        f'<g fill="#fff">{"".join(icons)}</g><g fill="#fff">{"".join(parts)}</g>'
     )
-    painter.end()
+    return x - x0, markup
 
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if not image.save(str(output)):
-        raise OSError(f"Failed to save badge to {output}")
+
+def _icon_path(root: Path, icon: str) -> str:
+    icon_svg = (root / BADGE_DIR_REL / "icons" / f"{icon}.svg").read_text(encoding="utf-8")
+    match = re.search(r'<path d="([^"]+)"', icon_svg)
+    if match is None:
+        raise ValueError(f"No <path> in icon {icon}.svg")
+    return match.group(1)
+
+
+def write_badges(root: Path, version: str) -> list[Path]:
+    """Write every README badge SVG under ``root`` and return the changed paths."""
+    touched = []
+    for label, segments in BADGES:
+        resolved = [
+            (text.format(version=version), colour, _icon_path(root, icon) if icon else None)
+            for text, colour, icon in segments
+        ]
+        w, markup = badge_svg(label, resolved)
+        title = f"{label}: {', '.join(t for t, _, _ in resolved)}"
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="20" '
+            f'viewBox="0 0 {w} 20" role="img" aria-label="{title}"><title>{title}</title>'
+            '<g text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" '
+            f'font-size="11">{markup}</g></svg>\n'
+        )
+        rel = BADGE_DIR_REL / f"{label}.svg"
+        target = root / rel
+        if not target.is_file() or target.read_text(encoding="utf-8") != svg:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(svg, encoding="utf-8")
+            touched.append(rel)
+    return touched
 
 
 def bump(
@@ -147,7 +188,6 @@ def bump(
     *,
     root: Path = ROOT,
     release_date: str | None = None,
-    update_badge: bool = True,
 ) -> tuple[str, list[Path]]:
     """Apply the version bump under ``root`` and return ``(new_version, touched_files)``."""
     current = read_current_version(root)
@@ -161,8 +201,6 @@ def bump(
         touched.append(INIT_REL)
     if _update_metainfo(root / METAINFO_REL, version, day):
         touched.append(METAINFO_REL)
-    if _replace_once(root / README_REL, README_BADGE_RE, rf"\g<1>{version}\g<3>"):
-        touched.append(README_REL)
 
     for rel, pattern in (
         (API_DOC_REL, API_VERSION_RE),
@@ -173,16 +211,13 @@ def bump(
         if candidate.is_file() and _replace_once(candidate, pattern, rf"\g<1>{version}\g<3>"):
             touched.append(rel)
 
-    if update_badge:
-        render_badge(root / BADGE_REL, version)
-        touched.append(BADGE_REL)
-
+    touched += write_badges(root, version)
     return version, touched
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Bump ChromecastPlaylist version across code, metainfo, README and badge."
+        description="Bump ChromecastPlaylist version across code, metainfo, docs and README badges."
     )
     parser.add_argument(
         "version",
@@ -199,18 +234,12 @@ def main(argv: list[str] | None = None) -> int:
         default=ROOT,
         help="Repository root (defaults to this script's repository).",
     )
-    parser.add_argument(
-        "--no-badge",
-        action="store_true",
-        help="Skip regenerating assets/badges/version.png.",
-    )
     args = parser.parse_args(argv)
     try:
         version, touched = bump(
             args.version,
             root=args.root,
             release_date=args.date,
-            update_badge=not args.no_badge,
         )
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
