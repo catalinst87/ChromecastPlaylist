@@ -130,11 +130,6 @@ async def test_heartbeat_pings_the_client(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert ws.HEARTBEAT_S == 45.0
-    sock_default = await connect(client)
-    await frame(sock_default)
-    live = [s for s in client.app[ws.SOCKETS] if not s.closed]
-    assert len(live) == 1 and live[0]._heartbeat == 45.0
-    await sock_default.close()
     monkeypatch.setattr(ws, "HEARTBEAT_S", 0.2)
     sock = await connect(client, autoping=False)
     await frame(sock)

@@ -457,6 +457,57 @@ def test_store_apply_frame_is_pure(page: Page, server: LiveServer) -> None:
 
 # ---- Seamless wake, visibility pause, liveness probe, grace period, session timeout (M11.33) ----
 
+FAKE_TIMERS = """
+const active = new Map();
+let nextId = 1;
+const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
+const clearTimer = (id) => { active.delete(id); };
+const pendingMs = () => [...active.values()].map(t => t.ms);
+const fireByMs = (ms) => {
+  for (const [id, t] of [...active.entries()]) {
+    if (t.ms === ms) { active.delete(id); t.fn(); return true; }
+  }
+  return false;
+};
+"""
+
+
+def _watch_offline_ui(page: Page) -> None:
+    """Record any offline attribute, link-banner visibility, or toast on ``window.__seen``."""
+    page.evaluate(
+        """async () => {
+        window.__link = (await import('/static/js/app.js')).link;
+        window.__seen = { offlineAttr: false, bannerVisible: false, toasts: [] };
+        const shell = document.getElementById('shell');
+        const banner = document.getElementById('link-banner');
+        const toasts = document.getElementById('toasts');
+        new MutationObserver(() => {
+          if (shell.dataset.link === 'offline') window.__seen.offlineAttr = true;
+          if (!banner.hidden) window.__seen.bannerVisible = true;
+        }).observe(shell, { attributes: true, subtree: true, attributeFilter: ['data-link', 'hidden'] });
+        new MutationObserver(() => {
+          for (const n of toasts.querySelectorAll('.toast')) window.__seen.toasts.push(n.textContent);
+        }).observe(toasts, { childList: true });
+        }"""
+    )
+
+
+def _set_visibility(page: Page, state: str, *, dispatch: bool = True) -> None:
+    """Stub ``document.visibilityState`` once, set it, and optionally fire ``visibilitychange``."""
+    page.evaluate(
+        """async ([state, dispatch]) => {
+        window.__link ??= (await import('/static/js/app.js')).link;
+        if (!('__vis' in window)) {
+          Object.defineProperty(document, 'visibilityState', {
+            configurable: true, get: () => window.__vis,
+          });
+        }
+        window.__vis = state;
+        if (dispatch) document.dispatchEvent(new Event('visibilitychange'));
+        }""",
+        [state, dispatch],
+    )
+
 
 def test_link_client_pauses_backoff_while_hidden_and_wakes_immediately(
     page: Page, server: LiveServer
@@ -464,20 +515,10 @@ def test_link_client_pauses_backoff_while_hidden_and_wakes_immediately(
     got = run_js(
         page,
         server,
-        """
+        FAKE_TIMERS
+        + """
         const { OFFLINE_GRACE_MS } = await import('/static/js/ws.js');
         const store = new Store();
-        const active = new Map();
-        let nextId = 1;
-        const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
-        const clearTimer = (id) => { active.delete(id); };
-        const pendingMs = () => [...active.values()].map(t => t.ms);
-        const fireByMs = (ms) => {
-          for (const [id, t] of [...active.entries()]) {
-            if (t.ms === ms) { active.delete(id); t.fn(); return true; }
-          }
-          return false;
-        };
         let hidden = false;
         let session = 'ok';
         const client = new LinkClient({
@@ -554,20 +595,10 @@ def test_link_client_probes_open_socket_on_wake_and_recovers_half_open(
     got = run_js(
         page,
         server,
-        """
+        FAKE_TIMERS
+        + """
         const { OFFLINE_GRACE_MS, PROBE_TIMEOUT_MS } = await import('/static/js/ws.js');
         const store = new Store();
-        const active = new Map();
-        let nextId = 1;
-        const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
-        const clearTimer = (id) => { active.delete(id); };
-        const pendingMs = () => [...active.values()].map(t => t.ms);
-        const fireByMs = (ms) => {
-          for (const [id, t] of [...active.entries()]) {
-            if (t.ms === ms) { active.delete(id); t.fn(); return true; }
-          }
-          return false;
-        };
         const client = new LinkClient({
           store, url: 'ws://x/api/ws', checkSession: async () => 'ok',
           WebSocketImpl: FakeSocket, setTimer, clearTimer, random: () => 0.5,
@@ -638,21 +669,12 @@ def test_link_client_grace_suppresses_brief_drop_and_4401_signs_out_immediately(
     got = run_js(
         page,
         server,
-        """
+        FAKE_TIMERS
+        + """
         const { OFFLINE_GRACE_MS } = await import('/static/js/ws.js');
         const store = new Store();
         const links = [];
         store.subscribe(ch => { if (ch.kind === 'link') links.push(ch.link); });
-        const active = new Map();
-        let nextId = 1;
-        const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
-        const clearTimer = (id) => { active.delete(id); };
-        const fireByMs = (ms) => {
-          for (const [id, t] of [...active.entries()]) {
-            if (t.ms === ms) { active.delete(id); t.fn(); return true; }
-          }
-          return false;
-        };
         let signedOut = null;
         const client = new LinkClient({
           store, url: 'ws://x/api/ws', checkSession: async () => 'ok',
@@ -706,7 +728,7 @@ def test_resume_session_times_out_stalled_fetch_and_aborts_on_wake(
         });
         let timedOut = false;
         try {
-          await resumeSession(40);
+          await resumeSession(undefined, 40);
         } catch (err) {
           timedOut = err instanceof Unreachable;
         }
@@ -757,22 +779,7 @@ def test_brief_reconnect_within_grace_does_not_flash_offline_or_toast(
 ) -> None:
     server.core.state = playing()
     sign_in(page, server)
-    page.evaluate(
-        """async () => {
-        window.__link = (await import('/static/js/app.js')).link;
-        window.__seen = { offlineAttr: false, bannerVisible: false, toasts: [] };
-        const shell = document.getElementById('shell');
-        const banner = document.getElementById('link-banner');
-        const toasts = document.getElementById('toasts');
-        new MutationObserver(() => {
-          if (shell.dataset.link === 'offline') window.__seen.offlineAttr = true;
-          if (!banner.hidden) window.__seen.bannerVisible = true;
-        }).observe(shell, { attributes: true, subtree: true, attributeFilter: ['data-link', 'hidden'] });
-        new MutationObserver(() => {
-          for (const n of toasts.querySelectorAll('.toast')) window.__seen.toasts.push(n.textContent);
-        }).observe(toasts, { childList: true });
-        }"""
-    )
+    _watch_offline_ui(page)
     # Close the socket while the server is still up: reconnect finishes in ~0.5 s (< 1.2 s grace).
     server.close_sockets(WSCloseCode.INTERNAL_ERROR)
     page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
@@ -792,30 +799,10 @@ def test_wake_visibility_and_pageshow_reconnect_immediately_without_flash(
 ) -> None:
     server.core.state = playing()
     sign_in(page, server)
-    page.evaluate(
-        """async () => {
-        window.__link = (await import('/static/js/app.js')).link;
-        window.__vis = 'visible';
-        Object.defineProperty(document, 'visibilityState', {
-          configurable: true, get: () => window.__vis,
-        });
-        window.__seen = { offlineAttr: false, bannerVisible: false, toasts: [] };
-        const shell = document.getElementById('shell');
-        const banner = document.getElementById('link-banner');
-        const toasts = document.getElementById('toasts');
-        new MutationObserver(() => {
-          if (shell.dataset.link === 'offline') window.__seen.offlineAttr = true;
-          if (!banner.hidden) window.__seen.bannerVisible = true;
-        }).observe(shell, { attributes: true, subtree: true, attributeFilter: ['data-link', 'hidden'] });
-        new MutationObserver(() => {
-          for (const n of toasts.querySelectorAll('.toast')) window.__seen.toasts.push(n.textContent);
-        }).observe(toasts, { childList: true });
-        }"""
-    )
+    _watch_offline_ui(page)
+    _set_visibility(page, "visible", dispatch=False)
     # Hide tab and drop socket (simulates OS killing socket while phone is locked).
-    page.evaluate(
-        "() => { window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
+    _set_visibility(page, "hidden")
     server.close_sockets(WSCloseCode.INTERNAL_ERROR)
     page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
     # Wait past both the 0.5 s backoff and 1.2 s grace: must stay paused and never flash offline.
@@ -826,21 +813,18 @@ def test_wake_visibility_and_pageshow_reconnect_immediately_without_flash(
     expect(page.locator("#shell")).to_have_attribute("data-link", "online")
 
     # Wake via visibilitychange -> reconnects immediately with zero banner/toast flash.
-    page.evaluate(
-        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
+    _set_visibility(page, "visible")
     page.wait_for_function("() => window.__link.isConnected()", timeout=3000)
     assert sum(1 for s in list(server.app[SOCKETS]) if not s.closed) == 1
 
     # Also verify bfcache pageshow wakes a dropped socket immediately.
-    page.evaluate(
-        "() => { window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
+    _set_visibility(page, "hidden")
     server.close_sockets(WSCloseCode.INTERNAL_ERROR)
     page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
     assert sum(1 for s in list(server.app[SOCKETS]) if not s.closed) == 0
+    _set_visibility(page, "visible", dispatch=False)
     page.evaluate(
-        "() => { window.__vis = 'visible'; window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); }"
+        "() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))"
     )
     page.wait_for_function("() => window.__link.isConnected()", timeout=3000)
     assert sum(1 for s in list(server.app[SOCKETS]) if not s.closed) == 1
@@ -851,68 +835,27 @@ def test_wake_visibility_and_pageshow_reconnect_immediately_without_flash(
     }
 
 
-def test_write_during_silent_reconnect_sends_nothing(page: Page, server: LiveServer) -> None:
-    server.core.state = playing()
-    sign_in(page, server)
-    page.evaluate(
-        """async () => {
-        window.__link = (await import('/static/js/app.js')).link;
-        window.__vis = 'hidden';
-        Object.defineProperty(document, 'visibilityState', {
-          configurable: true, get: () => window.__vis,
-        });
-        document.dispatchEvent(new Event('visibilitychange'));
-        }"""
-    )
-    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
-    page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
-    server.core.sent.clear()
-    # Even while #shell still shows data-link="online" (silent recovery), writes must not send or queue.
-    expect(page.locator("#shell")).to_have_attribute("data-link", "online")
-    page.click("#p-next")
-    nothing_sent(server)
-    page.evaluate(
-        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
-    page.wait_for_function("() => window.__link.isConnected()", timeout=3000)
-    nothing_sent(server)  # nothing was queued while disconnected
-    page.click("#p-next")
-    sent(server, c.Next)
-
-
 def test_4401_during_grace_signs_out_immediately(page: Page, server: LiveServer) -> None:
     server.core.state = playing()
     sign_in(page, server)
-    page.evaluate(
-        """() => {
-        window.__bannerShown = false;
-        const banner = document.getElementById('link-banner');
-        new MutationObserver(() => {
-          if (!banner.hidden) window.__bannerShown = true;
-        }).observe(banner, { attributes: true, attributeFilter: ['hidden'] });
-        }"""
-    )
+    _watch_offline_ui(page)
     # Drop socket to enter the 1.2 s grace window, then revoke session before the first retry (~0.5 s).
     server.close_sockets(WSCloseCode.INTERNAL_ERROR)
     server.call(server.auth.end_all())
     expect(page.locator("#login")).to_be_visible(timeout=5000)
     expect(page.locator("#login-notice")).to_be_visible()
-    assert page.evaluate("window.__bannerShown") is False
+    assert page.evaluate("window.__seen.bannerVisible") is False
 
 
 def test_link_client_rapid_hide_show_flaps_and_body_timeout(page: Page, server: LiveServer) -> None:
     got = run_js(
         page,
         server,
-        """
+        FAKE_TIMERS
+        + """
         const { OFFLINE_GRACE_MS, PROBE_TIMEOUT_MS } = await import('/static/js/ws.js');
         const { resumeSession, Unreachable } = await import('/static/js/api.js');
         const store = new Store();
-        const active = new Map();
-        let nextId = 1;
-        const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
-        const clearTimer = (id) => { active.delete(id); };
-        const pendingMs = () => [...active.values()].map(t => t.ms);
         const out = {};
 
         // 1) Starting while hidden waits paused in CONNECTING; wake connects and fails straight to OFFLINE (no grace).
@@ -1000,7 +943,7 @@ def test_link_client_rapid_hide_show_flaps_and_body_timeout(page: Page, server: 
         });
         let bodyTimedOut = false;
         try {
-          await resumeSession(40);
+          await resumeSession(undefined, 40);
         } catch (err) {
           bodyTimedOut = err instanceof Unreachable;
         }
@@ -1032,22 +975,7 @@ def test_half_open_socket_recovery_and_bfcache_resync_in_browser(
 ) -> None:
     server.core.state = playing()
     sign_in(page, server)
-    page.evaluate(
-        """async () => {
-        window.__link = (await import('/static/js/app.js')).link;
-        window.__seen = { offlineAttr: false, bannerVisible: false, toasts: [] };
-        const shell = document.getElementById('shell');
-        const banner = document.getElementById('link-banner');
-        const toasts = document.getElementById('toasts');
-        new MutationObserver(() => {
-          if (shell.dataset.link === 'offline') window.__seen.offlineAttr = true;
-          if (!banner.hidden) window.__seen.bannerVisible = true;
-        }).observe(shell, { attributes: true, subtree: true, attributeFilter: ['data-link', 'hidden'] });
-        new MutationObserver(() => {
-          for (const n of toasts.querySelectorAll('.toast')) window.__seen.toasts.push(n.textContent);
-        }).observe(toasts, { childList: true });
-        }"""
-    )
+    _watch_offline_ui(page)
     # 1) Healthy open socket + bfcache pageshow: resync probe refreshes stale state without new socket or flash.
     first_sock = next(s for s in list(server.app[SOCKETS]) if not s.closed)
     server.core.state = playing(state=e.PlayerState.PAUSED)  # mutated without emitting an event
@@ -1109,24 +1037,13 @@ def test_real_outage_after_wake_shows_offline_retry_now_and_back_online(
     page.clock.install()
     server.core.state = playing()
     sign_in(page, server)
-    page.evaluate(
-        """async () => {
-        window.__link = (await import('/static/js/app.js')).link;
-        window.__vis = 'hidden';
-        Object.defineProperty(document, 'visibilityState', {
-          configurable: true, get: () => window.__vis,
-        });
-        document.dispatchEvent(new Event('visibilitychange'));
-        }"""
-    )
+    _set_visibility(page, "hidden")
     server.core.refuse = True
     server.close_sockets(WSCloseCode.INTERNAL_ERROR)
     page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
 
     # Wake while server is down: still silent inside 1.2 s grace.
-    page.evaluate(
-        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
+    _set_visibility(page, "visible")
     page.clock.run_for(600)
     expect(page.locator("#link-banner")).to_be_hidden()
     expect(page.locator("#shell")).to_have_attribute("data-link", "online")
@@ -1156,23 +1073,14 @@ def test_visible_outage_hide_pauses_retries_and_wake_recovers_with_toast(
 ) -> None:
     server.core.state = playing()
     sign_in(page, server)
-    page.evaluate(
-        """() => {
-        window.__vis = 'visible';
-        Object.defineProperty(document, 'visibilityState', {
-          configurable: true, get: () => window.__vis,
-        });
-        }"""
-    )
+    _set_visibility(page, "visible", dispatch=False)
     server.core.refuse = True
     server.close_sockets(WSCloseCode.INTERNAL_ERROR)
     expect(page.locator("#shell")).to_have_attribute("data-link", "offline", timeout=5000)
     expect(page.locator("#link-banner")).to_be_visible()
 
     # Hide while visibly offline: stays offline, stops retrying /api/session while hidden.
-    page.evaluate(
-        "() => { window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
+    _set_visibility(page, "hidden")
     page.wait_for_timeout(150)  # let any already-dispatched in-flight request finish
     session_reqs: list[str] = []
     page.on("request", lambda r: session_reqs.append(r.url) if "/api/session" in r.url else None)
@@ -1183,9 +1091,7 @@ def test_visible_outage_hide_pauses_retries_and_wake_recovers_with_toast(
 
     # Server comes back and tab wakes: reconnects immediately and shows "Back online".
     server.core.refuse = False
-    page.evaluate(
-        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
+    _set_visibility(page, "visible")
     expect(page.locator("#shell")).to_have_attribute("data-link", "online", timeout=3000)
     expect(page.locator("#link-banner")).to_be_hidden()
     expect(page.locator(".toast")).to_have_text("Back online")
@@ -1196,16 +1102,7 @@ def test_writes_during_silent_reconnect_revert_and_send_nothing_across_controls(
 ) -> None:
     server.core.state = playing(power=e.PowerState(can_shutdown=True))
     sign_in(page, server)
-    page.evaluate(
-        """async () => {
-        window.__link = (await import('/static/js/app.js')).link;
-        window.__vis = 'hidden';
-        Object.defineProperty(document, 'visibilityState', {
-          configurable: true, get: () => window.__vis,
-        });
-        document.dispatchEvent(new Event('visibilitychange'));
-        }"""
-    )
+    _set_visibility(page, "hidden")
     server.close_sockets(WSCloseCode.INTERNAL_ERROR)
     page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
     server.core.sent.clear()
@@ -1252,9 +1149,7 @@ def test_writes_during_silent_reconnect_revert_and_send_nothing_across_controls(
     nothing_sent(server)
 
     # On wake, nothing queued is flushed; subsequent live commands work.
-    page.evaluate(
-        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
+    _set_visibility(page, "visible")
     page.wait_for_function("() => window.__link.isConnected()", timeout=3000)
     nothing_sent(server)
     page.click("#p-play")
@@ -1266,33 +1161,19 @@ def test_4401_while_hidden_signs_out_immediately_with_expired_notice(
 ) -> None:
     server.core.state = playing()
     sign_in(page, server)
-    page.evaluate(
-        """() => {
-        window.__vis = 'hidden';
-        Object.defineProperty(document, 'visibilityState', {
-          configurable: true, get: () => window.__vis,
-        });
-        window.__bannerShown = false;
-        const banner = document.getElementById('link-banner');
-        new MutationObserver(() => {
-          if (!banner.hidden) window.__bannerShown = true;
-        }).observe(banner, { attributes: true, attributeFilter: ['hidden'] });
-        document.dispatchEvent(new Event('visibilitychange'));
-        }"""
-    )
+    _watch_offline_ui(page)
+    _set_visibility(page, "hidden")
     # Revoke session while hidden: server sends real WS close 4401 immediately.
     server.call(server.auth.end_all())
     expect(page.locator("#login")).to_be_visible(timeout=5000)
     expect(page.locator("#login-notice")).to_be_visible()
     expect(page.locator("#login-notice")).to_have_text("You were signed out. Enter the PIN again.")
-    assert page.evaluate("window.__bannerShown") is False
+    assert page.evaluate("window.__seen.bannerVisible") is False
 
     # Waking after 4401 must not reconnect or loop.
     reqs: list[str] = []
     page.on("request", lambda r: reqs.append(r.url) if "/api/" in r.url else None)
-    page.evaluate(
-        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
-    )
+    _set_visibility(page, "visible")
     page.wait_for_timeout(800)
     assert reqs == []
     expect(page.locator("#login")).to_be_visible()

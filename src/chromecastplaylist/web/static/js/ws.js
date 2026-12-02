@@ -53,9 +53,7 @@ export class LinkClient {
     this._timer = null;
     this._graceTimer = null;
     this._probeTimer = null;
-    this._probeReq = null;
     this._sessionAbort = null;
-    this._paused = false;
     this._attempt = 0;
     this._expectedSeq = null;
     this._running = false;
@@ -67,19 +65,14 @@ export class LinkClient {
   start() {
     if (this._running) return;
     this._running = true;
-    this._paused = false;
     this._attempt = 0;
     this.store.setLink(LINK.CONNECTING);
-    if (this._isHidden()) {
-      this._paused = true;
-      return;
-    }
+    if (this._isHidden()) return;
     this._connect();
   }
 
   stop() {
     this._running = false;
-    this._paused = false;
     this._generation += 1;
     this._cancelTimer();
     this._cancelGrace();
@@ -96,13 +89,9 @@ export class LinkClient {
   /** Pause background reconnect/grace/probe timers while the document is hidden. */
   pause() {
     if (!this._running) return;
-    if (this._timer !== null) {
-      this._cancelTimer();
-      this._paused = true;
-    }
+    this._cancelTimer();
     this._cancelGrace();
     this._cancelProbe();
-    if (!this._socketOpen()) this._paused = true;
   }
 
   /**
@@ -116,26 +105,13 @@ export class LinkClient {
       this._probeLiveness();
       return;
     }
-    this._paused = false;
-    this._cancelTimer();
-    this._cancelProbe();
-    this._abortSession();
-    this._drop();
-    this._attempt = 0;
-    this._enterOfflineOrGrace();
-    this._connect();
+    this._reconnectNow();
   }
 
   /** Reconnect now (Retry now button); no-op while connected or hidden. */
   retryNow() {
     if (!this._running || this._socketOpen() || this._isHidden()) return;
-    this._paused = false;
-    this._cancelTimer();
-    this._cancelProbe();
-    this._abortSession();
-    this._drop();
-    this._attempt = 0;
-    this._connect();
+    this._reconnectNow();
   }
 
   /**
@@ -160,11 +136,11 @@ export class LinkClient {
   async _connect() {
     const generation = ++this._generation;
     this._abortSession();
-    const abort = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const abort = new AbortController();
     this._sessionAbort = abort;
     let session;
     try {
-      session = await this.checkSession(abort?.signal);
+      session = await this.checkSession(abort.signal);
     } catch {
       if (generation === this._generation) {
         this._sessionAbort = null;
@@ -178,10 +154,7 @@ export class LinkClient {
       this._signedOut("not_signed_in");
       return;
     }
-    if (this._isHidden()) {
-      this._paused = true;
-      return;
-    }
+    if (this._isHidden()) return;
     const socket = new this._WebSocket(this.url);
     this._socket = socket;
     this._gotSnapshot = false;
@@ -227,7 +200,6 @@ export class LinkClient {
       this._expectedSeq = frame.seq + 1;
     }
     if (frame.type === "reply") {
-      if (this._probeReq !== null && frame.req === this._probeReq) this._cancelProbe();
       // command answers: results come as events; only a caller that asked gets its reply
       const onReply = this._pending.get(frame.req);
       this._pending.delete(frame.req);
@@ -238,7 +210,6 @@ export class LinkClient {
     if (frame.type === "snapshot") {
       this._gotSnapshot = true;
       this._attempt = 0;
-      this._paused = false;
       this._cancelGrace();
       this._cancelProbe();
       this.store.setLink(LINK.ONLINE);
@@ -251,7 +222,6 @@ export class LinkClient {
     if (this._isHidden()) {
       this._cancelTimer();
       this._cancelGrace();
-      this._paused = true;
       if (this._offlineGraceMs === 0) this.store.setLink(LINK.OFFLINE);
       return;
     }
@@ -285,38 +255,34 @@ export class LinkClient {
     this.store.setLink(LINK.OFFLINE);
   }
 
+  _reconnectNow() {
+    this._cancelTimer();
+    this._cancelProbe();
+    this._drop();
+    this._attempt = 0;
+    this._enterOfflineOrGrace();
+    this._connect();
+  }
+
   _probeLiveness() {
-    if (this._probeTimer !== null || !this._socketOpen()) return;
-    this._reqCount += 1;
-    const req = `c${this._reqCount}`;
-    this._probeReq = req;
-    try {
-      this._socket.send(JSON.stringify({ v: PROTOCOL_VERSION, type: "resync", req }));
-    } catch {
-      this._recoverDeadSocket();
-      return;
-    }
+    if (this._probeTimer !== null) return;
+    if (!this.send({ type: "resync" }, () => this._cancelProbe())) return;
     this._probeTimer = this._setTimer(() => {
       this._probeTimer = null;
-      this._probeReq = null;
       this._recoverDeadSocket();
     }, this._probeTimeoutMs);
   }
 
   _recoverDeadSocket() {
     if (!this._running) return;
-    this._cancelProbe();
-    this._cancelTimer();
-    this._drop();
     if (this._isHidden()) {
-      this._paused = true;
+      this._cancelTimer();
+      this._cancelProbe();
+      this._drop();
       if (this._offlineGraceMs === 0) this.store.setLink(LINK.OFFLINE);
       return;
     }
-    this._paused = false;
-    this._attempt = 0;
-    this._enterOfflineOrGrace();
-    this._connect();
+    this._reconnectNow();
   }
 
   _socketOpen() {
@@ -346,7 +312,6 @@ export class LinkClient {
   _cancelProbe() {
     if (this._probeTimer !== null) this._clearTimer(this._probeTimer);
     this._probeTimer = null;
-    this._probeReq = null;
   }
 
   _abortSession() {

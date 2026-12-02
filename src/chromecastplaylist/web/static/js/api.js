@@ -27,37 +27,28 @@ export async function request(method, path, body, { timeoutMs, signal } = {}) {
   const form = body instanceof FormData; // multipart (subtitle upload): the browser sets the type
   if (body !== undefined && !form) headers["Content-Type"] = "application/json";
   if (method !== "GET" && csrf) headers["X-CSRF-Token"] = csrf;
-  const controller = timeoutMs > 0 || signal ? new AbortController() : null;
-  const onAbort = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener("abort", onAbort, { once: true });
-  }
-  const timer = timeoutMs > 0 ? setTimeout(onAbort, timeoutMs) : null;
+  const signals = [];
+  if (signal) signals.push(signal);
+  if (timeoutMs > 0) signals.push(AbortSignal.timeout(timeoutMs));
+  const reqSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined || form ? body : JSON.stringify(body),
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: reqSignal,
+    });
+  } catch {
+    throw new Unreachable("no answer");
+  }
   let data = null;
   try {
-    try {
-      response = await fetch(path, {
-        method,
-        headers,
-        body: body === undefined || form ? body : JSON.stringify(body),
-        credentials: "same-origin",
-        cache: "no-store",
-        signal: controller?.signal,
-      });
-    } catch {
-      throw new Unreachable("no answer");
-    }
-    try {
-      data = await response.json();
-    } catch {
-      if (controller?.signal.aborted) throw new Unreachable("no answer");
-      data = null;
-    }
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-    if (signal) signal.removeEventListener("abort", onAbort);
+    data = await response.json();
+  } catch {
+    if (reqSignal?.aborted) throw new Unreachable("no answer");
   }
   if (response.status === 401 && path !== "/api/login") {
     onSignedOut(data?.error?.code ?? "not_signed_in");
@@ -66,12 +57,7 @@ export async function request(method, path, body, { timeoutMs, signal } = {}) {
 }
 
 /** Ask for the session's CSRF token: "ok", "signed-out" or throws Unreachable. */
-export async function resumeSession(options) {
-  let timeoutMs = SESSION_TIMEOUT_MS;
-  let signal;
-  if (typeof options === "number") timeoutMs = options;
-  else if (typeof AbortSignal !== "undefined" && options instanceof AbortSignal) signal = options;
-  else if (options && typeof options === "object") ({ timeoutMs = SESSION_TIMEOUT_MS, signal } = options);
+export async function resumeSession(signal, timeoutMs = SESSION_TIMEOUT_MS) {
   const { status, data } = await request("GET", "/api/session", undefined, { timeoutMs, signal });
   if (status === 200 && typeof data?.csrf_token === "string") {
     setCsrf(data.csrf_token);

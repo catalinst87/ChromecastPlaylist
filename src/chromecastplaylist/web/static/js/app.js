@@ -707,16 +707,12 @@ function wire() {
   }
   $("retry-now").addEventListener("click", () => link.retryNow());
   window.addEventListener("online", () => link.wake());
-  let initialPageshow = true;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") link.pause();
     else link.wake();
   });
   window.addEventListener("pageshow", (ev) => {
-    const first = initialPageshow;
-    initialPageshow = false;
-    if (document.visibilityState === "hidden") return;
-    if (ev.persisted || !first) link.wake();
+    if (ev.persisted) link.wake();
   });
   window.addEventListener("hashchange", () => {
     if (signedIn) render();
