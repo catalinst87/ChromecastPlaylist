@@ -56,7 +56,7 @@ from chromecastplaylist.web.auth import (
 log = logging.getLogger(__name__)
 
 PATH: Final = "/api/ws"
-HEARTBEAT_S: Final = 20.0
+HEARTBEAT_S: Final = 45.0
 MAX_FRAME_BYTES: Final = 64 * 1024  # bigger: aiohttp closes with 1009
 QUEUE_FRAMES: Final = 256
 OVERFLOW_WINDOW_S: Final = 10.0

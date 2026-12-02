@@ -28,7 +28,7 @@ import { createSettings } from "./settings.js";
 import { S } from "./strings.js";
 import { LINK, Store } from "./store.js";
 import { createPlanSheet, createTracks } from "./tracks.js";
-import { LinkClient } from "./ws.js";
+import { LinkClient, OFFLINE_GRACE_MS } from "./ws.js";
 
 const $ = (id) => document.getElementById(id);
 const ROUTE_KEY = "cp.route";
@@ -52,6 +52,7 @@ export const link = new LinkClient({
   url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws`,
   checkSession: resumeSession,
   onSignedOut: (code) => showLogin(code),
+  offlineGraceMs: OFFLINE_GRACE_MS,
 });
 
 let signedIn = false;
@@ -705,7 +706,18 @@ function wire() {
     tab.addEventListener("keydown", onTabKey);
   }
   $("retry-now").addEventListener("click", () => link.retryNow());
-  window.addEventListener("online", () => link.retryNow());
+  window.addEventListener("online", () => link.wake());
+  let initialPageshow = true;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") link.pause();
+    else link.wake();
+  });
+  window.addEventListener("pageshow", (ev) => {
+    const first = initialPageshow;
+    initialPageshow = false;
+    if (document.visibilityState === "hidden") return;
+    if (ev.persisted || !first) link.wake();
+  });
   window.addEventListener("hashchange", () => {
     if (signedIn) render();
     else if (location.hash !== "#/login") showLogin();

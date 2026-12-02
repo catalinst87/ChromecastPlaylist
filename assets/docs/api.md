@@ -276,8 +276,8 @@ The **allow-list** (`editable`): `resume_on_play`, `connect_last_device`, `on_qu
 ### 8.1 Connection
 
 - Upgrade needs the session cookie and a matching `Origin` (else `401`/`403` before the upgrade). One JSON object per text frame. Frames are at most 64 KiB (bigger: close `1009`).
-- The server sends a WebSocket ping every 20 s and closes a socket that does not answer (aiohttp `heartbeat`); browsers answer pings on their own.
-- Close codes: `1000` normal, `1001` the listener stops (web interface turned off, app quits), `1009` frame too large, `4401` the session ended (logout, new PIN at once; the 30-day limit at the next 20 s heartbeat tick), `4408` the client stalled (8.4).
+- The server sends a WebSocket ping every 45 s and closes a socket that does not answer (aiohttp `heartbeat`); browsers answer pings on their own.
+- Close codes: `1000` normal, `1001` the listener stops (web interface turned off, app quits), `1009` frame too large, `4401` the session ended (logout, new PIN at once; the 30-day limit at the next 45 s heartbeat tick), `4408` the client stalled (8.4).
 - The page reconnects with backoff (0.5 s doubling to 8 s, with jitter); every new connection starts with a snapshot.
 
 ### 8.2 Server to client

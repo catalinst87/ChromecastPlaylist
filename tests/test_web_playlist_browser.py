@@ -1136,16 +1136,15 @@ def test_show_more_survives_a_snapshot(page: Page, server: LiveServer, tmp_path:
     open_library(page, server, root)
     page.get_by_role("button", name="Show more").click()
     expect(lib_rows(page)).to_have_count(205)
-    requests: list[str] = []
-    page.on("request", lambda r: requests.append(r.url) if "/api/browse" in r.url else None)
-    server.close_sockets(1011)  # the reconnect brings a fresh snapshot, which refreshes the folder
-    expect(page.locator("#shell")).to_have_attribute("data-link", "offline")
+    with page.expect_request(lambda r: "/api/browse" in r.url and "limit=205" in r.url):
+        server.close_sockets(
+            1011
+        )  # the reconnect brings a fresh snapshot, which refreshes the folder
     expect(page.locator("#shell")).to_have_attribute("data-link", "online", timeout=15000)
     expect(page.locator("#view-library .lib-list:not([hidden]) .lib-row").last).to_contain_text(
         "clip 205.mp4"
     )
     expect(lib_rows(page)).to_have_count(205)
-    assert any("limit=205" in u for u in requests)
 
 
 # ---- M7.20.12: the tracks sheet --------------------------------------------------------------

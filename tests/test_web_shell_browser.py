@@ -22,6 +22,7 @@ from playwright.sync_api import Browser, Page, expect
 from chromecastplaylist.core import commands as c
 from chromecastplaylist.core import events as e
 from chromecastplaylist.web.server import create_app
+from chromecastplaylist.web.ws import SOCKETS
 from helpers.web_auth import PIN
 from helpers.web_browser import (  # noqa: F401
     LiveServer,
@@ -452,6 +453,849 @@ def test_store_apply_frame_is_pure(page: Page, server: LiveServer) -> None:
     assert got["s0"] == {"state": "IDLE", "plan": None}
     assert got["s1"] == {"state": "IDLE", "plan": {"mode": "DIRECT"}}
     assert got["same"] is True and got["untouched"] is None and got["before"] is None
+
+
+# ---- Seamless wake, visibility pause, liveness probe, grace period, session timeout (M11.33) ----
+
+
+def test_link_client_pauses_backoff_while_hidden_and_wakes_immediately(
+    page: Page, server: LiveServer
+) -> None:
+    got = run_js(
+        page,
+        server,
+        """
+        const { OFFLINE_GRACE_MS } = await import('/static/js/ws.js');
+        const store = new Store();
+        const active = new Map();
+        let nextId = 1;
+        const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
+        const clearTimer = (id) => { active.delete(id); };
+        const pendingMs = () => [...active.values()].map(t => t.ms);
+        const fireByMs = (ms) => {
+          for (const [id, t] of [...active.entries()]) {
+            if (t.ms === ms) { active.delete(id); t.fn(); return true; }
+          }
+          return false;
+        };
+        let hidden = false;
+        let session = 'ok';
+        const client = new LinkClient({
+          store, url: 'ws://x/api/ws',
+          checkSession: async () => { if (session === 'down') throw new Error('down'); return session; },
+          WebSocketImpl: FakeSocket, setTimer, clearTimer, random: () => 0.5,
+          isHidden: () => hidden, offlineGraceMs: OFFLINE_GRACE_MS,
+        });
+        client.start(); await tick();
+        FakeSocket.all[0].frame({ type: 'snapshot', seq: 0, state: 'PLAYING' });
+        const out = {};
+
+        // Drop while hidden: no backoff timer, no grace timer, no offline flash, writes blocked.
+        hidden = true;
+        client.pause();
+        FakeSocket.all[0].drop(1006);
+        out.timersWhileHidden = pendingMs();
+        out.linkWhileHidden = store.link;
+        out.sendWhileHidden = client.send({ type: 'play' });
+
+        // Wake: connects immediately (0 ms delay) inside grace, no offline flash, writes stay blocked until snapshot.
+        hidden = false;
+        client.wake();
+        await tick();
+        out.socketsAfterWake = FakeSocket.all.length;
+        out.timersDuringWake = pendingMs();
+        out.linkDuringWake = store.link;
+        out.sendBeforeSnapshot = client.send({ type: 'play' });
+        FakeSocket.all[1].frame({ type: 'snapshot', seq: 0, state: 'PAUSED' });
+        out.timersAfterSnapshot = pendingMs();
+        out.sendAfterSnapshot = client.send({ type: 'play' });
+
+        // Real visible outage climbs backoff, then hides -> timer paused; wake resets attempt to 0.
+        session = 'down';
+        FakeSocket.all[1].drop(1006);
+        fireByMs(OFFLINE_GRACE_MS);
+        out.realOffline = store.link;
+        fireByMs(500); await tick();   // attempt 0 fails -> schedules 1000
+        fireByMs(1000); await tick();  // attempt 1 fails -> schedules 2000
+        out.beforeHideBackoff = pendingMs();
+        hidden = true;
+        client.pause();
+        out.afterHideBackoff = pendingMs();
+        session = 'ok';
+        hidden = false;
+        client.wake();
+        await tick();
+        out.socketsAfterOutageWake = FakeSocket.all.length;
+        // If this new socket drops immediately, attempt was reset -> 500 ms (not 4000 ms).
+        FakeSocket.all[2].drop(1006);
+        out.resetDelay = pendingMs();
+        client.stop();
+        return out;""",
+    )
+    assert got["timersWhileHidden"] == []
+    assert got["linkWhileHidden"] == "online"
+    assert got["sendWhileHidden"] is False
+    assert got["socketsAfterWake"] == 2
+    assert got["timersDuringWake"] == [1200]
+    assert got["linkDuringWake"] == "online"
+    assert got["sendBeforeSnapshot"] is False
+    assert got["timersAfterSnapshot"] == []
+    assert got["sendAfterSnapshot"] is True
+    assert got["realOffline"] == "offline"
+    assert got["beforeHideBackoff"] == [2000]
+    assert got["afterHideBackoff"] == []
+    assert got["socketsAfterOutageWake"] == 3
+    assert got["resetDelay"] == [500]
+
+
+def test_link_client_probes_open_socket_on_wake_and_recovers_half_open(
+    page: Page, server: LiveServer
+) -> None:
+    got = run_js(
+        page,
+        server,
+        """
+        const { OFFLINE_GRACE_MS, PROBE_TIMEOUT_MS } = await import('/static/js/ws.js');
+        const store = new Store();
+        const active = new Map();
+        let nextId = 1;
+        const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
+        const clearTimer = (id) => { active.delete(id); };
+        const pendingMs = () => [...active.values()].map(t => t.ms);
+        const fireByMs = (ms) => {
+          for (const [id, t] of [...active.entries()]) {
+            if (t.ms === ms) { active.delete(id); t.fn(); return true; }
+          }
+          return false;
+        };
+        const client = new LinkClient({
+          store, url: 'ws://x/api/ws', checkSession: async () => 'ok',
+          WebSocketImpl: FakeSocket, setTimer, clearTimer, random: () => 0.5,
+          isHidden: () => false, offlineGraceMs: OFFLINE_GRACE_MS,
+        });
+        client.start(); await tick();
+        const s1 = FakeSocket.all[0];
+        s1.readyState = 1;
+        s1.frame({ type: 'snapshot', seq: 0, state: 'PLAYING' });
+        const out = {};
+
+        // 1) Live open socket: wake sends one resync probe; duplicate wake does not resend; snapshot clears it.
+        client.wake();
+        client.wake();
+        out.probesSent = s1.sent.filter(f => f.type === 'resync').length;
+        out.timersProbing = pendingMs();
+        s1.frame({ type: 'snapshot', seq: 1, state: 'PAUSED' });
+        out.timersAfterProbeOk = pendingMs();
+        out.socketsAfterProbeOk = FakeSocket.all.length;
+
+        // 2) Half-open socket: wake sends resync, no reply -> probe times out -> drops dead socket & reconnects immediately.
+        client.wake();
+        out.probeFired = fireByMs(PROBE_TIMEOUT_MS);
+        await tick();
+        out.s1Closed = s1.closedWith;
+        out.socketsAfterTimeout = FakeSocket.all.length;
+        out.linkDuringRecovery = store.link;
+        const s2 = FakeSocket.all[1];
+        s2.readyState = 1;
+        s2.frame({ type: 'snapshot', seq: 0, state: 'PLAYING' });
+        out.timersAfterRecovery = pendingMs();
+
+        // 3) Socket send() throws on wake -> immediately tears down and opens replacement.
+        s2.send = () => { throw new Error('broken pipe'); };
+        client.wake();
+        await tick();
+        out.s2Closed = s2.closedWith;
+        out.socketsAfterThrow = FakeSocket.all.length;
+
+        // 4) Socket still CONNECTING (readyState = 0, no snapshot) on wake -> tears down and reconnects immediately.
+        const s3 = FakeSocket.all[2];
+        s3.readyState = 0;
+        client.wake();
+        await tick();
+        out.s3Closed = s3.closedWith;
+        out.socketsAfterConnectingWake = FakeSocket.all.length;
+        client.stop();
+        return out;""",
+    )
+    assert got["probesSent"] == 1
+    assert got["timersProbing"] == [2500]
+    assert got["timersAfterProbeOk"] == []
+    assert got["socketsAfterProbeOk"] == 1
+    assert got["probeFired"] is True
+    assert got["s1Closed"] == 1000
+    assert got["socketsAfterTimeout"] == 2
+    assert got["linkDuringRecovery"] == "online"
+    assert got["timersAfterRecovery"] == []
+    assert got["s2Closed"] == 1000
+    assert got["socketsAfterThrow"] == 3
+    assert got["s3Closed"] == 1000
+    assert got["socketsAfterConnectingWake"] == 4
+
+
+def test_link_client_grace_suppresses_brief_drop_and_4401_signs_out_immediately(
+    page: Page, server: LiveServer
+) -> None:
+    got = run_js(
+        page,
+        server,
+        """
+        const { OFFLINE_GRACE_MS } = await import('/static/js/ws.js');
+        const store = new Store();
+        const links = [];
+        store.subscribe(ch => { if (ch.kind === 'link') links.push(ch.link); });
+        const active = new Map();
+        let nextId = 1;
+        const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
+        const clearTimer = (id) => { active.delete(id); };
+        const fireByMs = (ms) => {
+          for (const [id, t] of [...active.entries()]) {
+            if (t.ms === ms) { active.delete(id); t.fn(); return true; }
+          }
+          return false;
+        };
+        let signedOut = null;
+        const client = new LinkClient({
+          store, url: 'ws://x/api/ws', checkSession: async () => 'ok',
+          onSignedOut: (c) => { signedOut = c; },
+          WebSocketImpl: FakeSocket, setTimer, clearTimer, random: () => 0.5,
+          isHidden: () => false, offlineGraceMs: OFFLINE_GRACE_MS,
+        });
+        client.start(); await tick();
+        FakeSocket.all[0].frame({ type: 'snapshot', seq: 0 });
+        links.length = 0;
+
+        // Brief drop + reconnect before 1200 ms grace expires: never transitions to offline.
+        FakeSocket.all[0].drop(1006);
+        const sendInGrace = client.send({ type: 'play' });
+        fireByMs(500); await tick();
+        FakeSocket.all[1].frame({ type: 'snapshot', seq: 0 });
+        const afterBriefLinks = [...links];
+
+        // Drop followed by 4401 during grace: signs out immediately without waiting for grace.
+        FakeSocket.all[1].drop(1006);
+        fireByMs(500); await tick();
+        FakeSocket.all[2].drop(4401);
+        return {
+          sendInGrace,
+          afterBriefLinks,
+          finalLinks: [...links],
+          signedOut,
+          timersLeft: active.size,
+        };""",
+    )
+    assert got["sendInGrace"] is False
+    assert got["afterBriefLinks"] == []
+    assert got["finalLinks"] == ["signed-out"]
+    assert got["signedOut"] == "session_expired"
+    assert got["timersLeft"] == 0
+
+
+def test_resume_session_times_out_stalled_fetch_and_aborts_on_wake(
+    page: Page, server: LiveServer
+) -> None:
+    got = run_js(
+        page,
+        server,
+        """
+        const { resumeSession, Unreachable } = await import('/static/js/api.js');
+        const origFetch = window.fetch;
+        const signals = [];
+        window.fetch = (_url, opts) => new Promise((_resolve, reject) => {
+          signals.push(opts.signal);
+          opts.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+        let timedOut = false;
+        try {
+          await resumeSession(40);
+        } catch (err) {
+          timedOut = err instanceof Unreachable;
+        }
+        const firstAborted = signals[0]?.aborted === true;
+
+        // Now verify LinkClient.wake() aborts a stalled pre-sleep checkSession and starts a fresh one.
+        let calls = 0;
+        window.fetch = (_url, opts) => {
+          calls += 1;
+          signals.push(opts.signal);
+          if (calls === 1) {
+            return new Promise((_resolve, reject) => {
+              opts.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+            });
+          }
+          return Promise.resolve(new Response(JSON.stringify({ csrf_token: 'tok' }), {
+            status: 200, headers: { 'Content-Type': 'application/json' },
+          }));
+        };
+        const store = new Store();
+        const client = new LinkClient({
+          store, url: 'ws://x/api/ws', checkSession: resumeSession,
+          WebSocketImpl: FakeSocket, isHidden: () => false,
+        });
+        client.start();
+        await tick();
+        const beforeWakeSockets = FakeSocket.all.length;
+        client.wake();
+        await tick();
+        await tick();
+        const stalledAborted = signals[1]?.aborted === true;
+        const afterWakeSockets = FakeSocket.all.length;
+        client.stop();
+        window.fetch = origFetch;
+        return { timedOut, firstAborted, beforeWakeSockets, stalledAborted, afterWakeSockets };""",
+    )
+    assert got == {
+        "timedOut": True,
+        "firstAborted": True,
+        "beforeWakeSockets": 0,
+        "stalledAborted": True,
+        "afterWakeSockets": 1,
+    }
+
+
+def test_brief_reconnect_within_grace_does_not_flash_offline_or_toast(
+    page: Page, server: LiveServer
+) -> None:
+    server.core.state = playing()
+    sign_in(page, server)
+    page.evaluate(
+        """async () => {
+        window.__link = (await import('/static/js/app.js')).link;
+        window.__seen = { offlineAttr: false, bannerVisible: false, toasts: [] };
+        const shell = document.getElementById('shell');
+        const banner = document.getElementById('link-banner');
+        const toasts = document.getElementById('toasts');
+        new MutationObserver(() => {
+          if (shell.dataset.link === 'offline') window.__seen.offlineAttr = true;
+          if (!banner.hidden) window.__seen.bannerVisible = true;
+        }).observe(shell, { attributes: true, subtree: true, attributeFilter: ['data-link', 'hidden'] });
+        new MutationObserver(() => {
+          for (const n of toasts.querySelectorAll('.toast')) window.__seen.toasts.push(n.textContent);
+        }).observe(toasts, { childList: true });
+        }"""
+    )
+    # Close the socket while the server is still up: reconnect finishes in ~0.5 s (< 1.2 s grace).
+    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
+    page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
+    page.wait_for_function("() => window.__link.isConnected()", timeout=5000)
+    server.core.emit(e.StateChanged(e.PlayerState.PAUSED))
+    expect(page.locator("#p-play")).to_have_attribute("aria-label", "Play")
+    seen = page.evaluate("window.__seen")
+    assert seen == {"offlineAttr": False, "bannerVisible": False, "toasts": []}
+    # Writes work on the replacement socket.
+    server.core.sent.clear()
+    page.click("#p-next")
+    sent(server, c.Next)
+
+
+def test_wake_visibility_and_pageshow_reconnect_immediately_without_flash(
+    page: Page, server: LiveServer
+) -> None:
+    server.core.state = playing()
+    sign_in(page, server)
+    page.evaluate(
+        """async () => {
+        window.__link = (await import('/static/js/app.js')).link;
+        window.__vis = 'visible';
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true, get: () => window.__vis,
+        });
+        window.__seen = { offlineAttr: false, bannerVisible: false, toasts: [] };
+        const shell = document.getElementById('shell');
+        const banner = document.getElementById('link-banner');
+        const toasts = document.getElementById('toasts');
+        new MutationObserver(() => {
+          if (shell.dataset.link === 'offline') window.__seen.offlineAttr = true;
+          if (!banner.hidden) window.__seen.bannerVisible = true;
+        }).observe(shell, { attributes: true, subtree: true, attributeFilter: ['data-link', 'hidden'] });
+        new MutationObserver(() => {
+          for (const n of toasts.querySelectorAll('.toast')) window.__seen.toasts.push(n.textContent);
+        }).observe(toasts, { childList: true });
+        }"""
+    )
+    # Hide tab and drop socket (simulates OS killing socket while phone is locked).
+    page.evaluate(
+        "() => { window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
+    page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
+    # Wait past both the 0.5 s backoff and 1.2 s grace: must stay paused and never flash offline.
+    page.wait_for_timeout(1500)
+    assert sum(1 for s in list(server.app[SOCKETS]) if not s.closed) == 0
+    assert not page.evaluate("() => window.__link.isConnected()")
+    expect(page.locator("#link-banner")).to_be_hidden()
+    expect(page.locator("#shell")).to_have_attribute("data-link", "online")
+
+    # Wake via visibilitychange -> reconnects immediately with zero banner/toast flash.
+    page.evaluate(
+        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    page.wait_for_function("() => window.__link.isConnected()", timeout=3000)
+    assert sum(1 for s in list(server.app[SOCKETS]) if not s.closed) == 1
+
+    # Also verify bfcache pageshow wakes a dropped socket immediately.
+    page.evaluate(
+        "() => { window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
+    page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
+    assert sum(1 for s in list(server.app[SOCKETS]) if not s.closed) == 0
+    page.evaluate(
+        "() => { window.__vis = 'visible'; window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); }"
+    )
+    page.wait_for_function("() => window.__link.isConnected()", timeout=3000)
+    assert sum(1 for s in list(server.app[SOCKETS]) if not s.closed) == 1
+    assert page.evaluate("window.__seen") == {
+        "offlineAttr": False,
+        "bannerVisible": False,
+        "toasts": [],
+    }
+
+
+def test_write_during_silent_reconnect_sends_nothing(page: Page, server: LiveServer) -> None:
+    server.core.state = playing()
+    sign_in(page, server)
+    page.evaluate(
+        """async () => {
+        window.__link = (await import('/static/js/app.js')).link;
+        window.__vis = 'hidden';
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true, get: () => window.__vis,
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
+    page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
+    server.core.sent.clear()
+    # Even while #shell still shows data-link="online" (silent recovery), writes must not send or queue.
+    expect(page.locator("#shell")).to_have_attribute("data-link", "online")
+    page.click("#p-next")
+    nothing_sent(server)
+    page.evaluate(
+        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    page.wait_for_function("() => window.__link.isConnected()", timeout=3000)
+    nothing_sent(server)  # nothing was queued while disconnected
+    page.click("#p-next")
+    sent(server, c.Next)
+
+
+def test_4401_during_grace_signs_out_immediately(page: Page, server: LiveServer) -> None:
+    server.core.state = playing()
+    sign_in(page, server)
+    page.evaluate(
+        """() => {
+        window.__bannerShown = false;
+        const banner = document.getElementById('link-banner');
+        new MutationObserver(() => {
+          if (!banner.hidden) window.__bannerShown = true;
+        }).observe(banner, { attributes: true, attributeFilter: ['hidden'] });
+        }"""
+    )
+    # Drop socket to enter the 1.2 s grace window, then revoke session before the first retry (~0.5 s).
+    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
+    server.call(server.auth.end_all())
+    expect(page.locator("#login")).to_be_visible(timeout=5000)
+    expect(page.locator("#login-notice")).to_be_visible()
+    assert page.evaluate("window.__bannerShown") is False
+
+
+def test_link_client_rapid_hide_show_flaps_and_body_timeout(page: Page, server: LiveServer) -> None:
+    got = run_js(
+        page,
+        server,
+        """
+        const { OFFLINE_GRACE_MS, PROBE_TIMEOUT_MS } = await import('/static/js/ws.js');
+        const { resumeSession, Unreachable } = await import('/static/js/api.js');
+        const store = new Store();
+        const active = new Map();
+        let nextId = 1;
+        const setTimer = (fn, ms) => { const id = nextId++; active.set(id, { fn, ms }); return id; };
+        const clearTimer = (id) => { active.delete(id); };
+        const pendingMs = () => [...active.values()].map(t => t.ms);
+        const out = {};
+
+        // 1) Starting while hidden waits paused in CONNECTING; wake connects and fails straight to OFFLINE (no grace).
+        let hidden = true;
+        let sessionCalls = 0;
+        let pendingChecks = [];
+        const client = new LinkClient({
+          store, url: 'ws://x/api/ws',
+          checkSession: (sig) => {
+            sessionCalls += 1;
+            return new Promise((resolve, reject) => {
+              pendingChecks.push({ resolve, reject, sig });
+              sig?.addEventListener('abort', () => reject(new Error('aborted')));
+            });
+          },
+          WebSocketImpl: FakeSocket, setTimer, clearTimer, random: () => 0.5,
+          isHidden: () => hidden, offlineGraceMs: OFFLINE_GRACE_MS,
+        });
+        client.start();
+        out.linkStartHidden = store.link;
+        out.checksStartHidden = sessionCalls;
+
+        // Wake while initial CONNECTING: failure transitions immediately to OFFLINE without grace.
+        hidden = false;
+        client.wake();
+        out.linkConnectingWake = store.link;
+        pendingChecks.shift().reject(new Error('down'));
+        await tick();
+        out.linkAfterInitialFail = store.link;
+
+        // 2) Rapid hide/show flaps during in-flight checkSession(): stale promises ignored, single socket.
+        for (let i = 0; i < 4; i++) {
+          hidden = true; client.pause();
+          hidden = false; client.wake();
+        }
+        const staleChecks = pendingChecks.slice(0, -1);
+        const latestCheck = pendingChecks.at(-1);
+        out.staleAborted = staleChecks.every(c => c.sig?.aborted === true);
+        // Resolve a stale check late (if it hadn't rejected) and resolve latest.
+        latestCheck.resolve('ok');
+        await tick();
+        out.socketsAfterCheckFlaps = FakeSocket.all.length;
+        const hs1 = FakeSocket.all[0];
+        hs1.readyState = 0; // handshaking, no snapshot yet
+
+        // 3) Rapid hide/show flaps during WS handshake: old handshaking sockets closed, stale events ignored.
+        hidden = true; client.pause();
+        hidden = false; client.wake();
+        pendingChecks.at(-1).resolve('ok');
+        await tick();
+        const hs2 = FakeSocket.all[1];
+        hs2.readyState = 0;
+        out.hs1Closed = hs1.closedWith;
+        // Stale close/frame on hs1 must not interfere with hs2.
+        hs1.drop(1006);
+        hs1.frame({ type: 'snapshot', seq: 0, state: 'ERROR' });
+        hs2.readyState = 1;
+        hs2.frame({ type: 'snapshot', seq: 0, state: 'PLAYING' });
+        out.stateAfterHandshakeFlap = store.snapshot.state;
+        out.timersAfterHandshake = pendingMs();
+
+        // 4) Rapid hide/show flaps during active liveness probe: old probe timer cancelled, fresh probe settles.
+        client.wake();
+        out.probeTimers1 = pendingMs();
+        hidden = true; client.pause();
+        out.probeTimersPaused = pendingMs();
+        hidden = false; client.wake();
+        hidden = true; client.pause();
+        hidden = false; client.wake();
+        out.probeTimersAfterFlaps = pendingMs();
+        hs2.frame({ type: 'snapshot', seq: 1, state: 'PAUSED' });
+        out.timersAfterProbeSettled = pendingMs();
+        out.socketsFinal = FakeSocket.all.length;
+        out.stateFinal = store.snapshot.state;
+        client.stop();
+        out.timersAfterStop = pendingMs();
+
+        // 5) response.json() hang inside resumeSession() times out and rejects with Unreachable.
+        const origFetch = window.fetch;
+        window.fetch = (_url, opts) => Promise.resolve({
+          status: 200,
+          json: () => new Promise((_res, rej) => {
+            opts.signal?.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')));
+          }),
+        });
+        let bodyTimedOut = false;
+        try {
+          await resumeSession(40);
+        } catch (err) {
+          bodyTimedOut = err instanceof Unreachable;
+        }
+        window.fetch = origFetch;
+        out.bodyTimedOut = bodyTimedOut;
+        return out;""",
+    )
+    assert got["linkStartHidden"] == "connecting"
+    assert got["checksStartHidden"] == 0
+    assert got["linkConnectingWake"] == "connecting"
+    assert got["linkAfterInitialFail"] == "offline"
+    assert got["staleAborted"] is True
+    assert got["socketsAfterCheckFlaps"] == 1
+    assert got["hs1Closed"] == 1000
+    assert got["stateAfterHandshakeFlap"] == "PLAYING"
+    assert got["timersAfterHandshake"] == []
+    assert got["probeTimers1"] == [2500]
+    assert got["probeTimersPaused"] == []
+    assert got["probeTimersAfterFlaps"] == [2500]
+    assert got["timersAfterProbeSettled"] == []
+    assert got["socketsFinal"] == 2
+    assert got["stateFinal"] == "PAUSED"
+    assert got["timersAfterStop"] == []
+    assert got["bodyTimedOut"] is True
+
+
+def test_half_open_socket_recovery_and_bfcache_resync_in_browser(
+    page: Page, server: LiveServer
+) -> None:
+    server.core.state = playing()
+    sign_in(page, server)
+    page.evaluate(
+        """async () => {
+        window.__link = (await import('/static/js/app.js')).link;
+        window.__seen = { offlineAttr: false, bannerVisible: false, toasts: [] };
+        const shell = document.getElementById('shell');
+        const banner = document.getElementById('link-banner');
+        const toasts = document.getElementById('toasts');
+        new MutationObserver(() => {
+          if (shell.dataset.link === 'offline') window.__seen.offlineAttr = true;
+          if (!banner.hidden) window.__seen.bannerVisible = true;
+        }).observe(shell, { attributes: true, subtree: true, attributeFilter: ['data-link', 'hidden'] });
+        new MutationObserver(() => {
+          for (const n of toasts.querySelectorAll('.toast')) window.__seen.toasts.push(n.textContent);
+        }).observe(toasts, { childList: true });
+        }"""
+    )
+    # 1) Healthy open socket + bfcache pageshow: resync probe refreshes stale state without new socket or flash.
+    first_sock = next(s for s in list(server.app[SOCKETS]) if not s.closed)
+    server.core.state = playing(state=e.PlayerState.PAUSED)  # mutated without emitting an event
+    page.evaluate(
+        "() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))"
+    )
+    expect(page.locator("#p-play")).to_have_attribute("aria-label", "Play", timeout=3000)
+    assert [s for s in list(server.app[SOCKETS]) if not s.closed] == [first_sock]
+
+    # 2) Half-open socket (blackholed resync): probe times out (~2.5 s), drops dead socket and reconnects.
+    page.evaluate(
+        """() => {
+        window.__origSend = WebSocket.prototype.send;
+        window.__dropResync = true;
+        WebSocket.prototype.send = function(data) {
+          if (window.__dropResync && typeof data === 'string' && data.includes('"resync"')) {
+            window.__dropResync = false;
+            return; // blackhole one resync to simulate a half-open TCP socket
+          }
+          return window.__origSend.call(this, data);
+        };
+        }"""
+    )
+    server.core.state = playing(state=e.PlayerState.PLAYING)  # silent change
+    page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator("#p-play")).to_have_attribute("aria-label", "Pause", timeout=6000)
+    live = [s for s in list(server.app[SOCKETS]) if not s.closed]
+    assert len(live) == 1 and live[0] is not first_sock
+    second_sock = live[0]
+
+    # 3) Broken transport (send throws synchronously on resync): immediate teardown and reconnect.
+    page.evaluate(
+        """() => {
+        window.__throwResync = true;
+        WebSocket.prototype.send = function(data) {
+          if (window.__throwResync && typeof data === 'string' && data.includes('"resync"')) {
+            window.__throwResync = false;
+            throw new Error('broken pipe');
+          }
+          return window.__origSend.call(this, data);
+        };
+        }"""
+    )
+    server.core.state = playing(state=e.PlayerState.PAUSED)  # silent change
+    page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator("#p-play")).to_have_attribute("aria-label", "Play", timeout=4000)
+    live = [s for s in list(server.app[SOCKETS]) if not s.closed]
+    assert len(live) == 1 and live[0] is not second_sock
+    assert page.evaluate("window.__seen") == {
+        "offlineAttr": False,
+        "bannerVisible": False,
+        "toasts": [],
+    }
+
+
+def test_real_outage_after_wake_shows_offline_retry_now_and_back_online(
+    page: Page, server: LiveServer
+) -> None:
+    page.clock.install()
+    server.core.state = playing()
+    sign_in(page, server)
+    page.evaluate(
+        """async () => {
+        window.__link = (await import('/static/js/app.js')).link;
+        window.__vis = 'hidden';
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true, get: () => window.__vis,
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    server.core.refuse = True
+    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
+    page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
+
+    # Wake while server is down: still silent inside 1.2 s grace.
+    page.evaluate(
+        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    page.clock.run_for(600)
+    expect(page.locator("#link-banner")).to_be_hidden()
+    expect(page.locator("#shell")).to_have_attribute("data-link", "online")
+
+    # Past 1.2 s grace: offline banner, 0.6 dimming, aria-disabled writes.
+    page.clock.run_for(800)
+    expect(page.locator("#shell")).to_have_attribute("data-link", "offline")
+    expect(page.locator("#link-banner")).to_be_visible()
+    expect(page.locator("#p-play")).to_have_attribute("aria-disabled", "true")
+    assert page.evaluate(
+        "Number(getComputedStyle(document.querySelector('.app-main')).opacity)"
+    ) == (pytest.approx(0.6))
+    expect(page.locator("#retry-now")).to_be_hidden()
+
+    # After 10 s offline: Retry now appears; restoring server recovers with "Back online" toast.
+    page.clock.run_for(10_500)
+    expect(page.locator("#retry-now")).to_be_visible()
+    server.core.refuse = False
+    page.locator("#retry-now").dispatch_event("click")
+    expect(page.locator("#shell")).to_have_attribute("data-link", "online", timeout=5000)
+    expect(page.locator("#link-banner")).to_be_hidden()
+    expect(page.locator(".toast")).to_have_text("Back online")
+
+
+def test_visible_outage_hide_pauses_retries_and_wake_recovers_with_toast(
+    page: Page, server: LiveServer
+) -> None:
+    server.core.state = playing()
+    sign_in(page, server)
+    page.evaluate(
+        """() => {
+        window.__vis = 'visible';
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true, get: () => window.__vis,
+        });
+        }"""
+    )
+    server.core.refuse = True
+    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
+    expect(page.locator("#shell")).to_have_attribute("data-link", "offline", timeout=5000)
+    expect(page.locator("#link-banner")).to_be_visible()
+
+    # Hide while visibly offline: stays offline, stops retrying /api/session while hidden.
+    page.evaluate(
+        "() => { window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    page.wait_for_timeout(150)  # let any already-dispatched in-flight request finish
+    session_reqs: list[str] = []
+    page.on("request", lambda r: session_reqs.append(r.url) if "/api/session" in r.url else None)
+    page.wait_for_timeout(1500)
+    assert session_reqs == []
+    expect(page.locator("#shell")).to_have_attribute("data-link", "offline")
+    expect(page.locator("#link-banner")).to_be_visible()
+
+    # Server comes back and tab wakes: reconnects immediately and shows "Back online".
+    server.core.refuse = False
+    page.evaluate(
+        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    expect(page.locator("#shell")).to_have_attribute("data-link", "online", timeout=3000)
+    expect(page.locator("#link-banner")).to_be_hidden()
+    expect(page.locator(".toast")).to_have_text("Back online")
+
+
+def test_writes_during_silent_reconnect_revert_and_send_nothing_across_controls(
+    page: Page, server: LiveServer
+) -> None:
+    server.core.state = playing(power=e.PowerState(can_shutdown=True))
+    sign_in(page, server)
+    page.evaluate(
+        """async () => {
+        window.__link = (await import('/static/js/app.js')).link;
+        window.__vis = 'hidden';
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true, get: () => window.__vis,
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    server.close_sockets(WSCloseCode.INTERNAL_ERROR)
+    page.wait_for_function("() => !window.__link.isConnected()", timeout=3000)
+    server.core.sent.clear()
+    expect(page.locator("#shell")).to_have_attribute("data-link", "online")
+
+    # Play/Pause must not send and must NOT optimistically flip to Play.
+    expect(page.locator("#p-play")).to_have_attribute("aria-label", "Pause")
+    page.click("#p-play")
+    expect(page.locator("#p-play")).to_have_attribute("aria-label", "Pause")
+
+    # Seek must not send and must snap back to 261 after its 250 ms key debounce.
+    seek = page.locator("#seek")
+    expect(seek).to_have_attribute("aria-valuenow", "261")
+    seek.focus()
+    page.keyboard.press("ArrowRight")
+    page.wait_for_timeout(350)
+    expect(seek).to_have_attribute("aria-valuenow", "261")
+
+    # Stop, Prev, Next, Mute, Volume send nothing.
+    page.click("#p-prev")
+    page.click("#p-next")
+    page.click("#p-mute")
+    page.locator("#volume").focus()
+    page.keyboard.press("ArrowUp")
+    page.click("#p-expand")
+    page.click("#p-stop")
+    page.click("#p-expand")
+
+    # Power switch reverts cleanly when send() returns false.
+    page.click("#power-btn")
+    power_sw = page.locator("#power-after-switch")
+    expect(power_sw).not_to_be_checked()
+    power_sw.click(force=True)
+    expect(power_sw).not_to_be_checked()
+    page.keyboard.press("Escape")
+
+    # Settings switch reverts cleanly when send() returns false.
+    page.click("#more-btn")
+    page.click("[data-go='#/settings']")
+    resume_sw = page.locator("#set-resume_on_play")
+    was_checked = resume_sw.is_checked()
+    resume_sw.click(force=True)
+    assert resume_sw.is_checked() is was_checked
+    nothing_sent(server)
+
+    # On wake, nothing queued is flushed; subsequent live commands work.
+    page.evaluate(
+        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    page.wait_for_function("() => window.__link.isConnected()", timeout=3000)
+    nothing_sent(server)
+    page.click("#p-play")
+    sent(server, c.Pause)
+
+
+def test_4401_while_hidden_signs_out_immediately_with_expired_notice(
+    page: Page, server: LiveServer
+) -> None:
+    server.core.state = playing()
+    sign_in(page, server)
+    page.evaluate(
+        """() => {
+        window.__vis = 'hidden';
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true, get: () => window.__vis,
+        });
+        window.__bannerShown = false;
+        const banner = document.getElementById('link-banner');
+        new MutationObserver(() => {
+          if (!banner.hidden) window.__bannerShown = true;
+        }).observe(banner, { attributes: true, attributeFilter: ['hidden'] });
+        document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    # Revoke session while hidden: server sends real WS close 4401 immediately.
+    server.call(server.auth.end_all())
+    expect(page.locator("#login")).to_be_visible(timeout=5000)
+    expect(page.locator("#login-notice")).to_be_visible()
+    expect(page.locator("#login-notice")).to_have_text("You were signed out. Enter the PIN again.")
+    assert page.evaluate("window.__bannerShown") is False
+
+    # Waking after 4401 must not reconnect or loop.
+    reqs: list[str] = []
+    page.on("request", lambda r: reqs.append(r.url) if "/api/" in r.url else None)
+    page.evaluate(
+        "() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); }"
+    )
+    page.wait_for_timeout(800)
+    assert reqs == []
+    expect(page.locator("#login")).to_be_visible()
 
 
 # ---- PWA (M7.11.3) -------------------------------------------------------------------------------
