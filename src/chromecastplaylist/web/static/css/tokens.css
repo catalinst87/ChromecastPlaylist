@@ -1,0 +1,242 @@
+/* Design tokens of the web UI (spec: docs/design/web-ui.md, sections 2 and 7).
+ *
+ * Visual language: glassmorphism (M11.13). Frosted translucent materials over a soft colour mesh,
+ * hairline edges, layered soft shadows, large rounded corners, iOS-like type and motion.
+ *
+ * Opaque colour roles are the desktop roles of src/chromecastplaylist/ui/theme/tokens.py (same
+ * names, same hex), so both front ends share one checked contrast table (desktop-ui.md 7.1). Each
+ * role is written once as light-dark(LIGHT, DARK); `color-scheme` picks the side:
+ *   - no data-theme attribute: follows the system (prefers-color-scheme),
+ *   - <html data-theme="light"> or "dark": the user's override (stored per browser).
+ * Materials (--mat-*) are web only: a role colour at an alpha chosen so that every text role
+ * allowed on that material keeps WCAG AA over the worst backdrop (web-ui.md 2.3). When glass is
+ * off (no backdrop-filter, prefers-reduced-transparency, prefers-contrast: more, or
+ * <html data-glass="off">) --opaque is 1 and every material becomes its solid role.
+ * Browser floor for light-dark()/color-mix(): Chrome/Edge 123, Firefox 120, Safari 17.5.
+ * Sizes are rem (1rem = 16px at default zoom) so browser text size and zoom scale the UI.
+ */
+
+:root {
+  color-scheme: light dark;
+  --opaque: 0; /* 1 = glass off: materials solid, no backdrop-filter (see the blocks at the end) */
+
+  /* ---- Colour roles (light, dark): opaque, shared with the desktop ------------------------- */
+  --bg:                 light-dark(#f1f6fa, #07111c);
+  --surface-sunk:       light-dark(#e6edf3, #0e1923);
+  --surface:            light-dark(#ffffff, #162735);
+  --surface-raised:     light-dark(#eaf1f6, #1c3042);
+  --surface-hover:      light-dark(#e0e9f0, #1f3447);
+  --surface-pressed:    light-dark(#d6e1ea, #162a3b);
+  --surface-player:     light-dark(#ffffff, #111f2c);
+  --surface-player-end: light-dark(#f4f8fb, #0d1925);
+  --border-subtle:      light-dark(#d3dee7, #213648);
+  --border-strong:      light-dark(#6b8399, #5b7791);
+  --track:              light-dark(#b5c5d3, #435b72);
+  --handle:             light-dark(#9bb0c2, #5e7695); /* web only: sheet drag handle (decorative) */
+  --text:               light-dark(#0b1a26, #eaf3fc);
+  --text-secondary:     light-dark(#4a6075, #a6bbcf);
+  --text-muted:         light-dark(#62788c, #7d93a9);
+  --text-disabled:      light-dark(#93a5b5, #5d7186);
+  --accent:             light-dark(#1fd6c8, #2dfaea);
+  --accent-text:        light-dark(#006b66, #2dfaea);
+  --accent-contrast:    light-dark(#04222a, #04222a);
+  --accent-tint:        light-dark(#d3f5f1, #10484f);
+  --accent-tint-strong: light-dark(#bff0ea, #124c53);
+  --accent-border:      light-dark(#0b9a94, #2fc1c1);
+  --slider-fill:        light-dark(#0a8f89, #2dfaea);
+  --thumb:              light-dark(#ffffff, #ffffff);
+  --thumb-border:       light-dark(#0a8f89, #ffffff);
+  --ok:                 light-dark(#17744f, #5ee6a8);
+  --ok-contrast:        light-dark(#ffffff, #04222a); /* check glyph on the --ok watched disc */
+  --warn:               light-dark(#8a5a00, #ffc266);
+  --danger:             light-dark(#c4283a, #ff7a85);
+  --focus:              light-dark(#0b1a26, #ffffff);
+  /* web only: field and switch outlines; dark uses the muted role (3:1 on every dark material) */
+  --field-border:       light-dark(#6b8399, #7d93a9);
+  --selection:          light-dark(#d3f5f1, #10484f);
+  --preview-bg:         light-dark(#000000, #000000); /* seek preview frame letterbox, both themes */
+
+  /* Translucent uses of roles (never a hex with alpha). */
+  --scrim:    light-dark(rgb(11 26 38 / 0.35), rgb(0 0 0 / 0.55));
+  --glow:     light-dark(rgb(31 214 200 / 0.25), rgb(45 250 234 / 0.35));
+  --buffered: color-mix(in srgb, var(--slider-fill) 35%, transparent);
+
+  /* ---- Backdrop: colour mesh behind the glass (web-ui.md 2.2) ------------------------------ */
+  --mesh-1: light-dark(rgb(31 214 200 / 0.30), rgb(45 250 234 / 0.14));  /* teal, top left */
+  --mesh-2: light-dark(rgb(110 160 255 / 0.30), rgb(76 110 245 / 0.18)); /* blue, top right */
+  --mesh-3: light-dark(rgb(186 160 255 / 0.26), rgb(140 82 255 / 0.12)); /* violet, bottom right */
+  --mesh-4: light-dark(rgb(255 190 210 / 0.22), rgb(20 120 160 / 0.14)); /* blush / sea, bottom left */
+
+  /* ---- Materials (web-ui.md 2.3): fill = role colour at an alpha; solid when --opaque is 1 -- */
+  /* Card: in-flow surfaces over the mesh only (cards, rows, banners). Never blurred. */
+  --mat-card:    light-dark(rgb(255 255 255 / calc(0.62 + 0.38 * var(--opaque))),
+                            rgb(22 39 53 / calc(0.62 + 0.38 * var(--opaque))));
+  /* Bar: header, player sheet/card/bar, selection bar, lg sidebar. Blur 20. */
+  --mat-bar:     light-dark(rgb(255 255 255 / calc(0.90 + 0.10 * var(--opaque))),
+                            rgb(17 31 44 / calc(0.84 + 0.16 * var(--opaque))));
+  /* Sheet: modal sheets, dialogs, side panels. Blur 24. */
+  --mat-sheet:   light-dark(rgb(255 255 255 / calc(0.92 + 0.08 * var(--opaque))),
+                            rgb(22 39 53 / calc(0.92 + 0.08 * var(--opaque))));
+  /* Popover: menus, toasts, seek preview. Blur 24. */
+  --mat-popover: light-dark(rgb(255 255 255 / calc(0.92 + 0.08 * var(--opaque))),
+                            rgb(28 48 66 / calc(0.95 + 0.05 * var(--opaque))));
+
+  /* Controls on any material: neutral translucent fills (iOS "fills"), not blurred. */
+  --fill:         light-dark(rgb(255 255 255 / 0.62), rgb(255 255 255 / 0.07));
+  --fill-hover:   light-dark(rgb(255 255 255 / 0.85), rgb(255 255 255 / 0.11));
+  --fill-pressed: light-dark(rgb(16 42 67 / 0.08), rgb(255 255 255 / 0.15));
+  --fill-sunk:    light-dark(rgb(16 42 67 / 0.06), rgb(0 0 0 / 0.22)); /* tracks, segmented bg */
+  /* under the segmented track: the tabs sit on the bare mesh, where secondary labels fell to
+   * 4.35:1 in light at 768 (M7.17 review); a card-white base keeps them >= 4.5. Dark passes. */
+  --segmented-base: light-dark(rgb(255 255 255 / 0.62), transparent);
+
+  /* Row play button (5.5): faked glass (rows are never blurred), top-lit gradient; solid twin
+   * --surface-raised when glass is off. */
+  --chip-top:    color-mix(in srgb, var(--surface-raised) calc(var(--opaque) * 100%),
+                   light-dark(rgb(255 255 255 / 0.96), rgb(255 255 255 / 0.16)));
+  --chip-bottom: color-mix(in srgb, var(--surface-raised) calc(var(--opaque) * 100%),
+                   light-dark(rgb(255 255 255 / 0.72), rgb(255 255 255 / 0.07)));
+  --mark-fill:   light-dark(#006b66, #2dfaea); /* last-played mark on the row play button */
+
+  /* Edges: glass border, inner top highlight, separators. */
+  --glass-border: light-dark(rgb(255 255 255 / 0.75), rgb(255 255 255 / 0.10));
+  --glass-edge:   light-dark(rgb(255 255 255 / 0.90), rgb(255 255 255 / 0.08)); /* inset top line */
+  --hairline:     light-dark(rgb(16 42 67 / 0.12), rgb(255 255 255 / 0.09));
+
+  /* Blur. Moderate radii for phones; at most three blurred layers on screen (web-ui.md 2.4). */
+  --blur-bar: 20px;
+  --blur-sheet: 24px;
+  --glass-saturate: 160%;
+  --glass-bar:   blur(var(--blur-bar)) saturate(var(--glass-saturate));
+  --glass-sheet: blur(var(--blur-sheet)) saturate(var(--glass-saturate));
+
+  /* ---- Shadows: layered, tinted navy in light, black in dark ------------------------------- */
+  --sh-ink-1: light-dark(rgb(16 42 67 / 0.05), rgb(0 0 0 / 0.22));
+  --sh-ink-2: light-dark(rgb(16 42 67 / 0.08), rgb(0 0 0 / 0.30));
+  --sh-ink-3: light-dark(rgb(16 42 67 / 0.14), rgb(0 0 0 / 0.45));
+  --shadow-control: 0 1px 2px var(--sh-ink-1), 0 2px 6px var(--sh-ink-1);
+  --shadow-card:    0 1px 2px var(--sh-ink-1), 0 6px 20px var(--sh-ink-2);
+  --shadow-bar:     0 1px 3px var(--sh-ink-1), 0 10px 30px var(--sh-ink-2);
+  --shadow-float:   0 2px 6px var(--sh-ink-2), 0 16px 40px var(--sh-ink-3); /* sheets, popovers */
+  --shadow-sheet-up: 0 -2px 6px var(--sh-ink-1), 0 -12px 40px var(--sh-ink-3); /* bottom sheets */
+
+  /* ---- Spacing (4 px scale) ---------------------------------------------------------------- */
+  --s-1: 0.25rem; /* 4 */
+  --s-2: 0.5rem;  /* 8 */
+  --s-3: 0.75rem; /* 12 */
+  --s-4: 1rem;    /* 16 */
+  --s-5: 1.25rem; /* 20 */
+  --s-6: 1.5rem;  /* 24 */
+  --s-8: 2rem;    /* 32 */
+  --s-10: 2.5rem; /* 40 */
+
+  /* ---- Radii (concentric: inner = outer - padding) ----------------------------------------- */
+  --r-sm: 0.625rem;  /* 10: track badges, chips, swatches */
+  --r-md: 0.875rem;  /* 14: buttons, inputs, banners, toasts, menus items */
+  --r-lg: 1.125rem;  /* 18: rows, menus */
+  --r-xl: 1.5rem;    /* 24: cards, device card, docked player */
+  --r-2xl: 2rem;     /* 32: sheet top corners, dialogs */
+  --r-full: 999px;   /* pills, round buttons */
+
+  /* ---- Type: iOS-like scale (size / line-height / weight / tracking) ----------------------- */
+  --font-ui: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI Variable Text", "Segoe UI",
+    Roboto, "Noto Sans", Cantarell, Ubuntu, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --fs-xs: 0.8125rem;  /* 13: footnote: badges, captions */
+  --fs-sm: 0.9375rem;  /* 15: subheadline: secondary text, meta, durations */
+  --fs-md: 1rem;       /* 16: body, row titles, every input (no iOS zoom) */
+  --fs-lg: 1.125rem;   /* 18: headline: device name, card titles */
+  --fs-xl: 1.25rem;    /* 20: title 3: brand, player title */
+  --fs-2xl: 1.75rem;   /* 28: title 1: page title */
+  --fs-pin: 1.5rem;    /* 24: PIN field */
+  --lh-body: 1.35;
+  --lh-title: 1.15;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --tracking-title: -0.02em;  /* 20 px and up: SF-style tight display tracking */
+  --tracking-body: -0.005em;
+  --tracking-caption: 0.005em;
+
+  /* ---- Control sizes --------------------------------------------------------------------- */
+  --target: 2.75rem;        /* 44: minimum touch target everywhere */
+  --btn-transport: 3.25rem; /* 52: previous / next */
+  --btn-toggle: 3rem;       /* 48: shuffle / repeat in the transport row */
+  --btn-play: 4rem;         /* 64: play / pause */
+  --row-h: 3.5rem;          /* 56: playlist and browser rows */
+  --row-h-2line: 4rem;      /* 64: two-line playlist row under a 30rem row list (M7.22) */
+  --header-h: 3.5rem;       /* 56 */
+  --tabs-h: 3rem;           /* 48 */
+  --groove: 0.375rem;       /* 6: slider groove */
+  --thumb-size: 1.5rem;     /* 24: slider thumb (visual) */
+  --icon-sm: 1rem;          /* 16 */
+  --icon-md: 1.25rem;       /* 20 */
+  --icon-lg: 1.5rem;        /* 24 */
+  --icon-xl: 2rem;          /* 32: device icon */
+  --focus-ring: 2px;
+  --sidebar-w: 13rem;       /* 208: lg layout */
+  --np-card-w: 20rem;       /* 320: md docked now-playing card */
+  --player-bar-h: 5.75rem;  /* 92: lg docked player bar */
+  --content-max: 90rem;     /* 1440 */
+  --preview-w: 160px;       /* seek preview frame (seek-preview-m8.2.md): px, equals the sprite cell */
+  --preview-h: 90px;
+  --preview-lift: 1.5rem;   /* 24: extra gap above the seek bar on touch so the finger does not cover it */
+
+  /* ---- Motion ---------------------------------------------------------------------------- */
+  --t-fast: 100ms;  /* hover/press colour, press scale */
+  --t-base: 200ms;  /* tab pill, banners, toasts, menus */
+  --t-slow: 340ms;  /* sheet open/snap */
+  --ease: cubic-bezier(0.2, 0, 0, 1);          /* standard */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);   /* things that appear */
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1); /* iOS sheet curve: snaps, detents */
+  --press-scale: 0.97;
+
+  /* ---- Layers ---------------------------------------------------------------------------- */
+  --z-header: 10;
+  --z-sheet: 20;
+  --z-menu: 30;
+  --z-toast: 40;
+  --z-modal: 50;
+
+  /* ---- Safe areas ------------------------------------------------------------------------ */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"]  { color-scheme: dark; }
+
+/* ---- Glass off: solid materials, no blur (web-ui.md 2.5). Same four values each time. ----- */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --opaque: 1; --glass-bar: none; --glass-sheet: none; --glass-border: var(--border-subtle);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --opaque: 1; --glass-bar: none; --glass-sheet: none; --glass-border: var(--border-subtle);
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --opaque: 1; --glass-bar: none; --glass-sheet: none;
+    --border-subtle: var(--border-strong); --glass-border: var(--border-strong);
+    --hairline: var(--border-strong); --glow: transparent;
+  }
+}
+/* Manual switch (a future "Reduce transparency" setting; Safari has no media query for it). */
+:root[data-glass="off"] {
+  --opaque: 1; --glass-bar: none; --glass-sheet: none; --glass-border: var(--border-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-fast: 0ms;
+    --t-base: 0ms;
+    --t-slow: 0ms;
+    --press-scale: 1;
+  }
+}

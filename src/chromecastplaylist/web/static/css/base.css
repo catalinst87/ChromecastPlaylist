@@ -1,0 +1,527 @@
+/* Base styles of the web UI (spec: docs/design/web-ui.md, sections 2, 5 and 10).
+ * Needs tokens.css first. Element defaults, the backdrop mesh, the four materials and the shared
+ * primitives every component uses: buttons, icon buttons, fields, switch, segmented control,
+ * cards, slider, badges, menus, banners, toasts. Component layout (rows, sheet, seek bar logic,
+ * ...) lives in components.css (M7.11+), which uses tokens only (no hex, no new blur).
+ *
+ * Glass rules (web-ui.md 2.4): only .mat-bar, .mat-sheet, .mat-popover blur their backdrop; a
+ * blurred element is never inside another blurred element, nor inside an ancestor with
+ * opacity < 1, filter, mask or clip-path (those make the inner blur see only the ancestor).
+ */
+
+/* ---- Reset ----------------------------------------------------------------------------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body, h1, h2, h3, p, ul, ol, figure { margin: 0; }
+ul[role="list"], ol[role="list"] { list-style: none; padding: 0; }
+img, svg { display: block; max-width: 100%; }
+button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+[hidden] { display: none !important; }
+
+/* ---- Page and backdrop mesh ------------------------------------------------------------ */
+html { background: var(--bg); }
+body {
+  min-height: 100dvh;
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text);
+  overflow-x: hidden;
+  overscroll-behavior-y: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
+}
+/* The mesh is one fixed layer (painted once, no scroll repaint): what the glass blurs. */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(60% 45% at 0% 0%, var(--mesh-1), transparent 72%),
+    radial-gradient(55% 45% at 100% 12%, var(--mesh-2), transparent 72%),
+    radial-gradient(60% 50% at 90% 100%, var(--mesh-3), transparent 72%),
+    radial-gradient(55% 45% at 5% 85%, var(--mesh-4), transparent 72%),
+    var(--bg);
+}
+::selection { background: var(--selection); color: var(--text); }
+h1 { font-size: var(--fs-2xl); font-weight: var(--fw-bold); line-height: var(--lh-title);
+  letter-spacing: var(--tracking-title); }
+h2 { font-size: var(--fs-xl); font-weight: var(--fw-semibold); line-height: var(--lh-title);
+  letter-spacing: var(--tracking-title); }
+h3 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); line-height: var(--lh-title); }
+.text-secondary { color: var(--text-secondary); font-size: var(--fs-sm); }
+.caption { color: var(--text-secondary); font-size: var(--fs-xs); letter-spacing: var(--tracking-caption); }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); font-size: var(--fs-xs); letter-spacing: 0; }
+.truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none;
+  stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.icon--sm { width: var(--icon-sm); height: var(--icon-sm); }
+.icon--lg { width: var(--icon-lg); height: var(--icon-lg); }
+
+/* ---- Focus (never removed without this replacement) ------------------------------------ */
+:focus { outline: none; }
+:focus-visible { outline: var(--focus-ring) solid var(--focus); outline-offset: 2px; }
+
+/* ---- Narrow screens (< 400 px): header actions folded into More (5.1) ------------------- */
+@media (max-width: 399.98px) { .hide-narrow { display: none !important; } }
+@media (min-width: 400px) { .only-narrow { display: none !important; } }
+
+/* ---- Screen-reader helpers ------------------------------------------------------------- */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.skip-link {
+  position: absolute; left: var(--s-2); top: calc(var(--safe-top) + var(--s-2));
+  z-index: var(--z-modal); padding: var(--s-2) var(--s-4); border-radius: var(--r-md);
+  background: var(--mat-popover); color: var(--text); box-shadow: var(--shadow-float);
+  transform: translateY(-200%);
+}
+.skip-link:focus-visible { transform: none; }
+
+/* ---- Materials (web-ui.md 2.3) --------------------------------------------------------- */
+/* Card: in-flow, over the mesh only; no blur. */
+.card, .mat-card {
+  background: var(--mat-card); border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-card);
+}
+.card { border-radius: var(--r-xl); padding: var(--s-4); }
+/* Row surface (playlist, queue, browser rows). */
+.card--row {
+  display: flex; align-items: center; gap: var(--s-2);
+  position: relative; min-height: var(--row-h); padding: var(--s-1) var(--s-2); border-radius: var(--r-lg);
+}
+.card--current {
+  background: linear-gradient(90deg, var(--accent-tint-strong), var(--accent-tint));
+  border-color: var(--accent-border);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 1.25rem var(--glow);
+}
+/* Bar, sheet, popover: float over content, blur what is under them. */
+.mat-bar, .mat-sheet, .mat-popover { border: 1px solid var(--glass-border); }
+.mat-bar {
+  background: var(--mat-bar);
+  -webkit-backdrop-filter: var(--glass-bar); backdrop-filter: var(--glass-bar);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-bar);
+}
+/* 2.4: at most three blurred layers (header, player, one sheet or popover). The select-mode bar
+ * (5.4) is a fourth bar, so while a sheet, menu or toast is up it drops its blur for its solid
+ * twin; under the scrim the change does not show (designer, M7.18 review). */
+body:has(dialog[open], .menu:not([hidden]), .power-popover:not([hidden]), .toast) .selection-bar.mat-bar {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--surface-player);
+}
+.mat-sheet {
+  background: var(--mat-sheet);
+  -webkit-backdrop-filter: var(--glass-sheet); backdrop-filter: var(--glass-sheet);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-float);
+}
+.mat-popover {
+  background: var(--mat-popover);
+  -webkit-backdrop-filter: var(--glass-sheet); backdrop-filter: var(--glass-sheet);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-float);
+}
+.scrim { position: fixed; inset: 0; background: var(--scrim); z-index: var(--z-modal); }
+.separator { height: 1px; border: 0; margin: 0; background: var(--hairline); }
+/* Drag handle of a sheet: 40 x 5 pill, centred in a 44 px button (5.6). */
+.handle { display: block; width: 2.5rem; height: 0.3125rem; margin: 0 auto;
+  border-radius: var(--r-full); background: var(--handle); }
+
+/* ---- Buttons --------------------------------------------------------------------------- */
+.btn, .icon-btn {
+  cursor: pointer; touch-action: manipulation; user-select: none;
+  border: 1px solid var(--glass-border); background: var(--fill); color: var(--text);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-control);
+  transition: background-color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease);
+}
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2);
+  min-height: var(--target); min-width: var(--target); padding: 0 var(--s-4);
+  border-radius: var(--r-md);
+  font-size: var(--fs-md); font-weight: var(--fw-semibold); line-height: 1; white-space: nowrap;
+}
+.btn:active, .icon-btn:active { background: var(--fill-pressed); transform: scale(var(--press-scale)); }
+.btn--primary, .icon-btn--play {
+  background: var(--accent); color: var(--accent-contrast); border-color: var(--accent-border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4), 0 4px 14px var(--glow);
+}
+.btn--primary:active, .icon-btn--play:active { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+.btn--accent { background: var(--accent-tint); color: var(--accent-text); border-color: var(--accent-border); }
+/* Danger text never sits on a fill: a fill under it drops dark-theme contrast below 4.5:1. */
+.btn--danger, .btn--danger:active {
+  color: var(--danger); background: transparent; border-color: var(--danger); box-shadow: none;
+}
+.btn--link {
+  background: none; border-color: transparent; box-shadow: none; color: var(--accent-text);
+  padding: 0 var(--s-2); text-decoration: underline; text-underline-offset: 3px;
+}
+.btn--block { display: flex; width: 100%; }
+.btn--pill { border-radius: var(--r-full); }
+
+/* Round icon button: 44 visible (header, row, secondary row). Label goes in aria-label. */
+.icon-btn {
+  display: inline-grid; place-items: center; flex: none;
+  width: var(--target); height: var(--target); padding: 0; border-radius: var(--r-full);
+}
+.icon-btn--square { border-radius: var(--r-md); }
+.icon-btn--ghost { background: transparent; border-color: transparent; box-shadow: none; }
+.icon-btn--toggle { width: var(--btn-toggle); height: var(--btn-toggle); }
+.icon-btn--transport { width: var(--btn-transport); height: var(--btn-transport); }
+.icon-btn--play { width: var(--btn-play); height: var(--btn-play); }
+.icon-btn--play .icon { width: 1.75rem; height: 1.75rem; }
+/* Toggles (shuffle, repeat, select): state is aria-pressed, never colour alone (icon changes too). */
+.icon-btn[aria-pressed="true"], .icon-btn[data-mode="all"], .icon-btn[data-mode="one"] {
+  background: var(--accent-tint); border-color: var(--accent-border); color: var(--accent-text);
+}
+
+@media (hover: hover) {
+  .btn:hover, .icon-btn:hover { background: var(--fill-hover); }
+  .btn--primary:hover, .icon-btn--play:hover {
+    background: color-mix(in srgb, var(--accent) 92%, var(--text));
+  }
+  .btn--accent:hover, .icon-btn[aria-pressed="true"]:hover { background: var(--accent-tint-strong); }
+  .btn--link:hover, .icon-btn--ghost:hover { background: var(--fill-hover); }
+  .btn--danger:hover { background: transparent; box-shadow: inset 0 0 0 1px var(--danger); }
+}
+
+/* Disabled (also aria-disabled while offline: stays focusable, announces the reason). */
+.btn:disabled, .btn[aria-disabled="true"],
+.icon-btn:disabled, .icon-btn[aria-disabled="true"] {
+  cursor: not-allowed; color: var(--text-disabled); transform: none;
+  background: var(--fill); border-color: var(--glass-border); box-shadow: none;
+}
+
+/* Control chips (M7.22.7): player, header and list-head icon buttons get the row play button's
+ * material (.play-chip__face). Play/Pause keeps the accent (--play); ghost buttons stay bare.
+ * Glass off / more contrast: --chip-top/--chip-bottom already resolve to a solid surface. */
+:is(.player, .app-header, .list-actions) .icon-btn:not(.icon-btn--play, .icon-btn--ghost) {
+  background: linear-gradient(180deg, var(--chip-top), var(--chip-bottom));
+  border-color: var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 1px 2px var(--sh-ink-2), 0 4px 10px var(--sh-ink-2);
+}
+:is(.player, .app-header, .list-actions) .icon-btn:not(.icon-btn--play, .icon-btn--ghost):is([aria-pressed="true"], [data-mode="all"], [data-mode="one"]) {
+  background: linear-gradient(180deg, var(--accent-tint-strong), var(--accent-tint));
+  border-color: var(--accent-border); color: var(--accent-text);
+}
+:is(.player, .app-header, .list-actions) .icon-btn:not(.icon-btn--play, .icon-btn--ghost):active {
+  transform: scale(var(--press-scale));
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 1px 2px var(--sh-ink-2);
+}
+@media (hover: hover) {
+  :is(.player, .app-header, .list-actions) .icon-btn:not(.icon-btn--play, .icon-btn--ghost):hover {
+    transform: translateY(-1px);
+    box-shadow: inset 0 1px 0 var(--glass-edge), 0 2px 4px var(--sh-ink-2), 0 8px 18px var(--sh-ink-3);
+  }
+}
+:is(.player, .app-header, .list-actions) .icon-btn:not(.icon-btn--play, .icon-btn--ghost):is(:disabled, [aria-disabled="true"]) {
+  background: var(--fill); border-color: var(--glass-border); color: var(--text-disabled); box-shadow: none; transform: none;
+}
+
+/* ---- Row play button and played state (5.5) -------------------------------------------- */
+/* 44 px hit, 36 px visual chip. Glass is faked (no backdrop-filter: rows sit in lists and
+ * sheets), lifted by a two-layer shadow. Current row: accent fill. */
+.play-chip {
+  position: relative; display: inline-grid; place-items: center; flex: none;
+  width: var(--target); height: var(--target); padding: 0; border: 0; background: none;
+  color: var(--text); cursor: pointer; touch-action: manipulation;
+}
+.play-chip__face {
+  display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 50%;
+  background: linear-gradient(180deg, var(--chip-top), var(--chip-bottom));
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 1px 2px var(--sh-ink-2), 0 4px 10px var(--sh-ink-2);
+  transition: transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease);
+}
+.play-chip .icon { width: 1rem; height: 1rem; fill: currentColor; } /* filled glyph reads at 16 */
+.play-chip:active .play-chip__face { transform: scale(var(--press-scale)); box-shadow: inset 0 1px 0 var(--glass-edge), 0 1px 2px var(--sh-ink-2); }
+.play-chip[data-current] .play-chip__face {
+  background: var(--accent); color: var(--accent-contrast); border-color: var(--accent-border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 2px 4px var(--sh-ink-2), 0 4px 14px var(--glow);
+}
+@media (hover: hover) {
+  .play-chip:hover .play-chip__face { transform: translateY(-1px);
+    box-shadow: inset 0 1px 0 var(--glass-edge), 0 2px 4px var(--sh-ink-2), 0 8px 18px var(--sh-ink-3); }
+}
+.play-chip:disabled, .play-chip[aria-disabled="true"] { color: var(--text-disabled); cursor: not-allowed; }
+.play-chip:disabled .play-chip__face, .play-chip[aria-disabled="true"] .play-chip__face { box-shadow: none; transform: none; }
+/* Held (reconnecting, M8.7.2) also on the current row: drop the accent fill, as the desktop does. */
+.play-chip:is(:disabled, [aria-disabled="true"]) .play-chip__face,
+.play-chip[data-current]:is(:disabled, [aria-disabled="true"]) .play-chip__face {
+  background: var(--fill); border-color: var(--glass-border); color: var(--text-disabled);
+}
+/* Last played (remembered_item_id, 5.5): a `history` glyph on a small --surface disc at the
+ * chip's top-right corner, clear of the row's progress line at the bottom. 12 px glyph on a
+ * 16 px disc at phone densities; 14 on 18 at 1x, where 12 px clock hands blur.
+ * Watched has no mark here (only the check by the duration). */
+.play-chip__mark {
+  position: absolute; top: 0; right: 0; display: grid; place-items: center;
+  width: 1rem; height: 1rem; border-radius: 50%; pointer-events: none;
+  background: var(--surface); color: var(--mark-fill); box-shadow: 0 1px 3px var(--sh-ink-2);
+}
+.play-chip__mark .icon { width: 0.75rem; height: 0.75rem; fill: none; stroke-width: 2.25; }
+@media (max-resolution: 1.5dppx) {
+  .play-chip__mark { top: -0.125rem; right: -0.125rem; width: 1.125rem; height: 1.125rem; }
+  .play-chip__mark .icon { width: 0.875rem; height: 0.875rem; stroke-width: 2; }
+}
+/* Watched (M7.22.2): a filled check disc the size of the icon-only mode badge, after the badge
+ * on the row's meta line. Not colour alone: the shape, the dim title and the name say it too. */
+.row__watched {
+  display: inline-grid; place-items: center; flex: none; width: 1.5rem; height: 1.5rem;
+  border-radius: var(--r-full); background: var(--ok); color: var(--ok-contrast);
+}
+.row__watched[hidden] { display: none; }
+.row__watched .icon { width: 0.875rem; height: 0.875rem; stroke-width: 3; }
+.row--watched .row__title { color: var(--text-secondary); }
+/* In progress: 3 px line along the row bottom inside the radius; width from --progress (0..1). */
+.row-progress {
+  position: absolute; left: var(--s-3); right: var(--s-3); bottom: 0.3125rem; height: 3px; /* 5: clears line 2 */
+  border-radius: var(--r-full); background: var(--fill-sunk); overflow: hidden; pointer-events: none;
+}
+.row-progress::before {
+  content: ""; display: block; height: 100%; width: calc(var(--progress, 0) * 100%);
+  border-radius: inherit; background: var(--slider-fill);
+}
+
+/* ---- Fields ---------------------------------------------------------------------------- */
+.field { display: grid; gap: var(--s-1); }
+.field__label { font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.field__hint { font-size: var(--fs-xs); color: var(--text-secondary); }
+.field__error { font-size: var(--fs-xs); color: var(--danger); }
+.input, .select {
+  min-height: var(--target); width: 100%; padding: 0 var(--s-3);
+  font-size: var(--fs-md); /* never below 16 px: iOS zooms smaller inputs */
+  background: var(--fill); color: var(--text);
+  border: 1px solid var(--field-border); border-radius: var(--r-md);
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.input:focus, .select:focus {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.input::placeholder { color: var(--text-secondary); }
+.input[aria-invalid="true"], .select[aria-invalid="true"] {
+  border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger);
+}
+.input:disabled, .select:disabled { color: var(--text-disabled); border-color: var(--hairline); }
+input[type="checkbox"]:not(.switch), input[type="radio"] {
+  width: 1.25rem; height: 1.25rem; accent-color: var(--slider-fill); margin: 0;
+}
+
+/* Switch: <input type="checkbox" role="switch" class="switch"> inside a 44 px high label. */
+.switch {
+  appearance: none; -webkit-appearance: none; flex: none; margin: 0; cursor: pointer;
+  position: relative; width: 3.1875rem; height: 1.9375rem; border-radius: var(--r-full);
+  background: var(--fill-sunk); box-shadow: inset 0 0 0 1.5px var(--field-border);
+  transition: background-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease);
+}
+.switch::before {
+  content: ""; position: absolute; top: 0.125rem; left: 0.125rem;
+  width: 1.6875rem; height: 1.6875rem; border-radius: 50%; background: var(--thumb);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 3px 8px rgb(0 0 0 / 0.18), 0 1px 1px rgb(0 0 0 / 0.12);
+  transition: transform var(--t-base) var(--ease-spring);
+}
+.switch:checked { background: var(--slider-fill); box-shadow: none; }
+.switch:checked::before { transform: translateX(1.25rem); }
+.switch:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* ---- Segmented control (tabs 5.3, theme picker) ---------------------------------------- */
+.segmented {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--s-1);
+  min-height: var(--tabs-h); padding: var(--s-1); border-radius: var(--r-full);
+  background: linear-gradient(var(--fill-sunk), var(--fill-sunk)), var(--segmented-base);
+  border: 1px solid var(--hairline);
+}
+.segmented__item {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2);
+  min-height: calc(var(--tabs-h) - 2 * var(--s-1) - 2px); min-width: var(--target);
+  padding: 0 var(--s-3); border: 0; border-radius: var(--r-full); background: transparent;
+  color: var(--text-secondary); font-weight: var(--fw-medium); cursor: pointer;
+  transition: background-color var(--t-base) var(--ease), color var(--t-base) var(--ease);
+  position: relative;
+}
+/* Hit area: the visible pill is 38 px; extend over the track padding and border to the full
+ * 48 px track height (5.3). Vertical only, so neighbouring segments never overlap. */
+.segmented__item::before {
+  content: ""; position: absolute; left: 0; right: 0;
+  top: calc(-1 * (var(--s-1) + 1px)); bottom: calc(-1 * (var(--s-1) + 1px));
+}
+.segmented__item[aria-selected="true"], .segmented__item[aria-pressed="true"],
+.segmented__item[aria-current="page"] {
+  background: var(--accent); color: var(--accent-contrast); font-weight: var(--fw-semibold);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4), 0 2px 10px var(--glow);
+}
+@media (hover: hover) {
+  .segmented__item:not([aria-selected="true"]):not([aria-pressed="true"]):hover { color: var(--text); }
+}
+
+/* ---- Slider look (seek and volume, 5.6). Components set --value (0..1) via the CSSOM. ---- */
+.slider {
+  --value: 0; --buf-start: 0; --buf-end: 0;
+  position: relative; display: block; height: var(--target); touch-action: pan-y; cursor: pointer;
+}
+.slider__groove, .slider__fill, .slider__buffered {
+  position: absolute; top: 50%; height: var(--groove); margin-top: calc(var(--groove) / -2);
+  border-radius: var(--r-full);
+}
+.slider__groove { left: 0; right: 0; background: var(--track); }
+.slider__buffered { left: calc(var(--buf-start) * 100%);
+  width: calc((var(--buf-end) - var(--buf-start)) * 100%); background: var(--buffered); }
+.slider__fill { left: 0; width: calc(var(--value) * 100%); background: var(--slider-fill); }
+.slider__thumb {
+  position: absolute; top: 50%; left: calc(var(--value) * 100%);
+  width: var(--thumb-size); height: var(--thumb-size); margin: calc(var(--thumb-size) / -2) 0 0 calc(var(--thumb-size) / -2);
+  border-radius: 50%; background: var(--thumb); border: 1px solid var(--thumb-border);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 4px 10px rgb(0 0 0 / 0.18);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+.slider[data-dragging] .slider__thumb { transform: scale(1.17); } /* 24 -> 28 */
+.slider[aria-disabled="true"] { cursor: not-allowed; }
+.slider[aria-disabled="true"] .slider__fill { background: var(--text-disabled); }
+.slider[aria-disabled="true"] .slider__thumb { display: none; }
+.slider[data-switching] .slider__groove {
+  background: repeating-linear-gradient(135deg, var(--track) 0 6px,
+    color-mix(in srgb, var(--slider-fill) 45%, var(--track)) 6px 12px);
+}
+
+/* ---- Badges ---------------------------------------------------------------------------- */
+/* Mode badge: same shape for all four modes; icon AND text differ (never colour alone). */
+.badge {
+  display: inline-flex; align-items: center; gap: var(--s-1); flex: none;
+  height: 1.5rem; padding: 0 var(--s-2); border-radius: var(--r-full);
+  background: var(--fill); border: 1px solid var(--hairline);
+  font-size: var(--fs-xs); font-weight: var(--fw-semibold); line-height: 1; white-space: nowrap;
+  letter-spacing: var(--tracking-caption);
+}
+.badge .icon { width: 0.875rem; height: 0.875rem; }
+/* Badge as a button (current row: opens "Why transcoding?"): 44 px tall hit area. */
+button.badge { position: relative; font-family: inherit; cursor: pointer; }
+button.badge::before { content: ""; position: absolute; inset: -0.625rem -0.25rem; }
+.badge--direct { color: var(--ok); }
+.badge--remux { color: var(--accent-text); }
+.badge--audio, .badge--transcode { color: var(--warn); }
+/* Narrow rows: mode badges show the icon only when the row list (.row-list, a size container) is
+ * under 30rem (480 px): phones, and the md list column beside the now-playing card. The word
+ * (.badge__label) stays in the accessibility tree (clipped, not hidden) and turns into a popover
+ * tooltip on hover, on keyboard focus inside the row, and on the focused current-row badge. Touch: the word is
+ * in the row's action sheet header and the "Why transcoding?" sheet (5.5). */
+.row-list { container: rows / inline-size; }
+@container rows (max-width: 29.99rem) {
+  .badge--direct, .badge--remux, .badge--audio, .badge--transcode {
+    position: relative; width: 1.5rem; padding: 0; justify-content: center;
+  }
+  .badge .badge__label {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  .badge:hover .badge__label, .badge:focus-visible .badge__label,
+  .card--row:has(:focus-visible) .badge .badge__label {
+    clip: auto; width: auto; height: auto; margin: 0; overflow: visible;
+    bottom: calc(100% + 0.375rem); right: -0.5rem; z-index: var(--z-menu);
+    padding: var(--s-1) var(--s-2); border-radius: var(--r-md);
+    background: var(--mat-popover); color: var(--text); border: 1px solid var(--glass-border);
+    -webkit-backdrop-filter: var(--glass-sheet); backdrop-filter: var(--glass-sheet);
+    box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-float);
+    font-size: var(--fs-xs); font-weight: var(--fw-semibold); pointer-events: none;
+  }
+}
+/* Row title: one line with an ellipsis (5.5); the full title is in `title` and the accessible
+ * name. Narrow rows hide the grip (touch reorders by long-press; keyboard by Alt+Up/Down and
+ * the action sheet). */
+.row__title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.row__grip { flex: none; color: var(--text-muted); }
+@media (max-width: 399.98px) { .row__grip { display: none; } }
+/* Track badge ("A FRE", "S EN"). */
+.chip {
+  display: inline-flex; flex: none; align-items: center; height: 1.375rem; padding: 0 0.375rem; white-space: nowrap;
+  border: 1px solid var(--hairline); border-radius: var(--r-sm);
+  color: var(--text-secondary); font-size: var(--fs-xs); font-weight: var(--fw-medium);
+}
+/* Status dot: always next to text that says the same. */
+.dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; flex: none; background: var(--text-muted); }
+.dot--ok { background: var(--ok); }
+.dot--warn { background: var(--warn); }
+.dot--danger { background: var(--danger); }
+.dot--accent { background: var(--accent-text); }
+.dot--hollow { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-muted); }
+
+/* ---- Menu (overflow, action sheet list): put .menu on a .mat-popover or .mat-sheet --------- */
+.menu { display: grid; padding: var(--s-1); border-radius: var(--r-lg); min-width: 14rem; }
+.menu .menu__item { width: 100%; }
+.menu__item {
+  display: flex; align-items: center; gap: var(--s-3); min-height: var(--target);
+  padding: var(--s-2) var(--s-3); border: 0; border-radius: calc(var(--r-lg) - var(--s-1));
+  background: transparent; color: var(--text); text-align: start; cursor: pointer;
+}
+.menu__item:active { background: var(--fill-pressed); }
+.menu__item--danger { color: var(--danger); }
+.menu__item:disabled, .menu__item[aria-disabled="true"] { color: var(--text-disabled); cursor: not-allowed; }
+.menu .separator { margin: var(--s-1) var(--s-3); }
+@media (hover: hover) { .menu__item:hover { background: var(--fill-hover); } }
+
+/* ---- Banners and toasts ---------------------------------------------------------------- */
+.banner {
+  --tone: var(--text-secondary);
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--s-3);
+  padding: var(--s-3) var(--s-3) var(--s-3) var(--s-4); border-radius: var(--r-lg);
+  background: var(--mat-card); border: 1px solid var(--glass-border);
+  box-shadow: inset 4px 0 0 var(--tone), inset 0 1px 0 var(--glass-edge), var(--shadow-card);
+}
+.banner > .icon { color: var(--tone); }
+.banner__text { flex: 1 1 12rem; min-width: 0; } /* actions wrap under the text on phones */
+.banner--info { --tone: var(--accent-border); }
+.banner--warn { --tone: var(--warn); }
+.banner--danger { --tone: var(--danger); }
+.toast {
+  display: flex; align-items: center; gap: var(--s-3);
+  max-width: 30rem; padding: var(--s-3) var(--s-4); border-radius: var(--r-lg);
+  color: var(--text); z-index: var(--z-toast);
+  background: var(--mat-popover); border: 1px solid var(--glass-border);
+  -webkit-backdrop-filter: var(--glass-sheet); backdrop-filter: var(--glass-sheet);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-float);
+}
+.details > summary { cursor: pointer; color: var(--text-secondary); font-size: var(--fs-xs);
+  min-height: var(--target); display: flex; align-items: center; }
+.details > summary::before { content: "\25B8" / ""; margin-inline-end: var(--s-1); } /* disclosure marker (flex drops the native one) */
+.details[open] > summary::before { content: "\25BE" / ""; }
+
+/* ---- Spinner (static under reduced motion: the text next to it carries the state) ------- */
+.spinner {
+  width: var(--icon-md); height: var(--icon-md); border-radius: 50%; flex: none;
+  border: 2px solid var(--track); border-top-color: var(--accent-text);
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---- Continuous corners where supported (iOS-like squircle; plain radius elsewhere) ------ */
+@supports (corner-shape: superellipse(2)) {
+  .card, .banner, .toast, .btn, .icon-btn--square, .input, .select, .menu, .menu__item,
+  .mat-bar, .mat-sheet, .mat-popover { corner-shape: superellipse(1.5); }
+}
+
+/* ---- User preferences ------------------------------------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .icon-btn, .btn, .badge, .chip, .card, .banner, .toast, .mat-bar, .mat-sheet, .mat-popover,
+  .segmented { border: 1px solid CanvasText; }
+  .icon-btn--play, .btn--primary, .segmented__item[aria-selected="true"] {
+    forced-color-adjust: none; background: Highlight; color: HighlightText;
+  }
+  .switch { appearance: auto; -webkit-appearance: auto; }
+  .switch::before { display: none; }
+  .slider__fill, .slider__thumb, .dot, .row-progress::before, .power-btn[data-armed="true"]::after, .power-progress__fill { forced-color-adjust: none; background: CanvasText; }
+  .play-chip__face { border: 1px solid CanvasText; }
+  :is(.player, .app-header, .list-actions) .icon-btn:not(.icon-btn--play, .icon-btn--ghost),
+  :is(.player, .app-header, .list-actions) .icon-btn:not(.icon-btn--play, .icon-btn--ghost):is([aria-pressed="true"], [data-mode="all"], [data-mode="one"]) {
+    background: ButtonFace;
+  }
+  .row__watched { forced-color-adjust: none; background: CanvasText; color: Canvas; }
+  .play-chip__mark { background: Canvas; color: CanvasText; }
+  :focus-visible { outline-color: Highlight; }
+}

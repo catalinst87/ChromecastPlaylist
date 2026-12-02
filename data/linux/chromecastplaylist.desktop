@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=ChromecastPlaylist
+GenericName=Chromecast Player
+Comment=Cast local video files to Chromecast devices
+Exec=chromecastplaylist
+TryExec=chromecastplaylist
+Icon=chromecastplaylist
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=chromecast;cast;playlist;video;subtitles;
+StartupNotify=true
+SingleMainWindow=true

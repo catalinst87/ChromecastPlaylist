@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (M9.4.1). Installed by packaging/linux/install-data.sh. -->
+<component type="desktop-application">
+  <id>io.github.chromecastplaylist.ChromecastPlaylist</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>ChromecastPlaylist</name>
+  <developer id="io.github.chromecastplaylist">
+    <name>ChromecastPlaylist contributors</name>
+  </developer>
+  <summary>Cast local video files to Chromecast devices</summary>
+  <description>
+    <p>
+      A desktop player and playlist app that casts local video files to Chromecast devices.
+      It converts files the device cannot play, keeps your place in every file and moves on to
+      the next one by itself.
+    </p>
+    <ul>
+      <li>Embedded and external subtitles</li>
+      <li>Resume each file where you stopped</li>
+      <li>Optional web interface to control playback from a phone or browser</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">chromecastplaylist.desktop</launchable>
+  <provides>
+    <binary>chromecastplaylist</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Player</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.5" date="2026-12-01"/>
+    <release version="1.0.4" date="2026-11-30"/>
+    <release version="1.0.3" date="2026-11-30"/>
+    <release version="1.0.1" date="2026-11-25"/>
+    <release version="0.1.0" date="2026-11-23"/>
+  </releases>
+</component>

@@ -1,0 +1,25 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+build-flatpak/
+.flatpak-builder/
+*.spec.bak
+
+# generated test media and screenshots (fixtures JSON is committed)
+tests/media/
+tests/web/screens/
+tests/ui/screens/
+
+# local Claude settings
+.claude/settings.local.json
+
+.hypothesis/
+

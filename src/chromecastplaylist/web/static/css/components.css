@@ -1,0 +1,983 @@
+/* Components of the web remote (docs/design/web-ui.md 3-6). Needs tokens.css and base.css.
+ * Tokens only (no hex), and no new backdrop-filter: floating chrome uses the base materials. */
+
+/* ---- Login (5.12) ------------------------------------------------------------------------- */
+.login {
+  display: grid; place-items: center; min-height: 100dvh;
+  padding: var(--s-4) var(--s-4) calc(var(--s-4) + var(--safe-bottom));
+}
+.login__card { display: grid; gap: var(--s-4); width: 100%; max-width: 22.5rem; padding: var(--s-6); }
+.login__glyph { width: 3rem; height: 3rem; margin: 0 auto; color: var(--accent-text); }
+.login__title { font-size: var(--fs-xl); text-align: center; }
+.login__sub { text-align: center; margin-top: calc(-1 * var(--s-3)); }
+.login__pin-row { display: flex; gap: var(--s-2); }
+.login__pin {
+  flex: 1 1 auto; min-width: 0; min-height: 3.25rem;
+  font-size: var(--fs-pin); letter-spacing: 0.3em; font-variant-numeric: tabular-nums;
+}
+.login__pin-row > .btn { min-height: 3.25rem; min-width: 4.5rem; }
+.login__submit { min-height: 3.25rem; }
+.login__error:empty { display: none; }
+.login__error { font-size: var(--fs-sm); }
+
+/* ---- Shell (3) ------------------------------------------------------------------------------
+ * One DOM for every size. Base: the phone column (40rem max, centred) with the player as a
+ * bottom sheet. md: two columns, the player is the docked now-playing card. lg: the 208 px
+ * sidebar, content, and the player bar docked at the bottom. */
+.shell { display: flex; flex-direction: column; min-height: 100dvh; }
+.app-header {
+  position: sticky; top: 0; z-index: var(--z-header);
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s-3);
+  min-height: var(--header-h); padding: var(--s-1) var(--s-4); /* 44 button + 2x4 + 1 border < 56 */
+  border-width: 0 0 1px; border-radius: 0; border-bottom-color: var(--hairline);
+}
+.brand { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }
+.brand__glyph { width: var(--icon-xl); height: var(--icon-xl); color: var(--accent-text); }
+.brand__text { display: grid; min-width: 0; }
+.brand__name {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: var(--fs-xl); font-weight: var(--fw-semibold);
+  letter-spacing: var(--tracking-title); line-height: var(--lh-title);
+}
+/* "Remote" truncates like the name instead of running under the More button (200 % text, M7.21 review) */
+.brand__text > .caption { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 399.98px) { .brand__name { font-size: var(--fs-lg); } }
+@media (max-width: 319.98px) { .brand__text { display: none; } }
+.app-header__actions { display: flex; gap: var(--s-2); flex: none; margin-left: auto; }
+/* Search (4): the input row replaces the brand and the buttons while it is open */
+.search-row { display: flex; align-items: center; gap: var(--s-2); flex: 1 1 auto; min-width: 0; }
+.search-row__icon { flex: none; color: var(--text-secondary); }
+.search-row__input { flex: 1 1 auto; min-width: 0; }
+.search-row__input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; } /* the x button clears */
+.shell[data-search] .app-header > :is(.brand, .app-header__actions) { display: none; }
+
+.app-menu {
+  position: fixed; z-index: var(--z-menu);
+  top: calc(var(--safe-top) + var(--header-h) + var(--s-1)); right: calc(var(--safe-right) + var(--s-4));
+  max-width: calc(100vw - 2 * var(--s-4));
+  max-height: calc(100dvh - var(--header-h) - var(--s-4)); overflow-y: auto;
+}
+.menu__label { padding: var(--s-2) var(--s-3) var(--s-1); }
+.menu__hint { padding: 0 var(--s-3) var(--s-1); max-width: 17rem; }
+.menu__item-label { flex: 1 1 auto; min-width: 0; }
+.menu__item[aria-checked="false"] .menu__check { visibility: hidden; }
+.menu__item .menu__check { margin-left: auto; flex: none; color: var(--accent-text); }
+
+.sidebar { display: none; }
+
+/* the phone column: device card, tabs, banners and views share it */
+.app-top, .app-banners, .app-main {
+  width: 100%; max-width: 40rem; margin: 0 auto; padding-inline: var(--s-4);
+}
+.app-top { display: grid; gap: var(--s-3); padding-top: var(--s-3); }
+.app-banners { display: grid; gap: var(--s-3); padding-top: var(--s-3); }
+.app-banners:not(:has(.banner:not([hidden]))) { display: none; }
+.app-main {
+  flex: 1 0 auto; display: grid; align-content: start; gap: var(--s-4);
+  /* the list keeps clear of the player sheet (--sheet-h from a ResizeObserver, 11) */
+  padding-block: var(--s-4) calc(var(--sheet-h, 0px) + var(--s-8));
+}
+.app-main:focus { outline: none; }
+.view { display: grid; gap: var(--s-3); }
+.view__status { display: flex; align-items: center; gap: var(--s-3); }
+.view__placeholder { border-radius: var(--r-lg); }
+
+/* ---- Device card (5.2) ------------------------------------------------------------------- */
+.device-card-wrap { display: grid; gap: var(--s-1); min-width: 0; }
+.device-card {
+  display: flex; align-items: center; gap: var(--s-3); width: 100%; min-height: 4rem;
+  color: var(--text); text-align: start; cursor: pointer; touch-action: manipulation;
+}
+.device-card:active { transform: scale(var(--press-scale)); }
+.device-card__icon { width: var(--icon-xl); height: var(--icon-xl); color: var(--accent-text); }
+.device-card__text { flex: 1 1 auto; display: grid; gap: 0.125rem; min-width: 0; }
+.device-card__name {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: var(--fs-lg); font-weight: var(--fw-medium); line-height: var(--lh-title);
+}
+.device-card__status { display: flex; align-items: center; gap: var(--s-2); min-width: 0;
+  font-size: var(--fs-sm); color: var(--text-secondary); }
+/* whole words wrap; only a word longer than the line breaks (M7.21.2, was anywhere in M7.20.2) */
+.device-card__status-text { min-width: 0; overflow-wrap: break-word; }
+/* a narrow header (200 % text) gives the icon's room to the text, so words need not break; at
+ * 100 % text the card row is never this narrow (M7.21.2) */
+.app-top { container-type: inline-size; }
+@container (max-width: 16rem) { .device-card__icon { display: none; } }
+/* phones at 200 % text: the status dot (aria-hidden; the text says the state) and some padding
+ * give their room to the words too, so "Chromecast" stays whole at 360 px (M7.21 review) */
+@container (max-width: 16rem) {
+  .device-card { padding-inline: var(--s-3); gap: var(--s-2); }
+  .device-card__status > .dot { display: none; }
+}
+.device-card[data-status="connecting"] .dot { animation: pulse 1s var(--ease) infinite alternate; }
+@keyframes pulse { to { opacity: 0.35; } }
+/* 2 px indeterminate line while discovering (static under reduced motion: base.css stops it) */
+.discovering {
+  height: 2px; margin-inline: var(--s-6); border-radius: var(--r-full); overflow: hidden;
+  background: var(--fill-sunk);
+}
+.discovering::before {
+  content: ""; display: block; width: 40%; height: 100%; border-radius: inherit;
+  background: var(--accent-text); animation: discover 1.4s var(--ease) infinite;
+}
+@keyframes discover { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+
+/* ---- Banners (5.11) ---------------------------------------------------------------------- */
+.banner-slot:empty { display: none; }
+.app-banner { align-items: flex-start; }
+/* the text takes the free width, so Dismiss stays on the first line down to 320 px (M7.12 review) */
+.app-banner > .banner__text { flex-basis: 0; }
+.app-banner > .icon, .app-banner > .spinner { margin-top: 0.125rem; }
+.banner__msg {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+  overflow: hidden; cursor: pointer;
+}
+.banner__msg[data-expanded] { display: block; -webkit-line-clamp: unset; line-clamp: none; }
+.banner__hint { margin-top: var(--s-1); }
+.banner__close { order: 2; margin: calc(-1 * var(--s-2)) calc(-1 * var(--s-2)) 0 0; }
+.banner__actions {
+  order: 3; flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: var(--s-2);
+  padding-left: calc(var(--icon-md) + var(--s-3));
+}
+/* phones at 200 % text: the actions drop their indent so "Disconnect" fits the column (M7.21 review) */
+.app-banners { container-type: inline-size; }
+@container (max-width: 16rem) {
+  .app-banner { padding-left: var(--s-3); }
+  .banner__actions { padding-left: 0; }
+}
+.link-banner { align-items: center; }
+.details__body { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+
+/* ---- Player (5.6) -------------------------------------------------------------------------
+ * The same pieces in three containers. Grid areas place them; the detent (base only) picks
+ * which pieces show. */
+.player {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s-2);
+  grid-template-areas: "handle handle" "info expand" "seek seek" "transport transport" "volume volume";
+  z-index: var(--z-sheet);
+}
+.player__handle {
+  grid-area: handle; display: grid; place-items: center; width: 100%; height: var(--target);
+  padding: 0; border: 0; background: none; cursor: pointer; touch-action: none; /* a swipe changes the detent */
+}
+.player__info { grid-area: info; display: grid; align-content: center; min-width: 0; }
+.player__title { font-size: var(--fs-xl); font-weight: var(--fw-medium); line-height: var(--lh-title);
+  letter-spacing: var(--tracking-title); }
+.player__status { min-height: 1.35em; }
+.player__expand { grid-area: expand; align-self: center; }
+.player__meta { grid-area: meta; display: none; align-items: center; gap: var(--s-2); min-width: 0; }
+.player__device { min-width: 0; }
+.player__seek { grid-area: seek; }
+/* Seek preview (seek-preview-m8.2.md 5): fixed at shell level; JS sets --x (centre) and --y
+ * (bottom edge) in CSS px, --sheet (url) and --fx/--fy (cell offset). No motion. */
+.seek-preview {
+  position: fixed; left: 0; top: 0; z-index: calc(var(--z-sheet) + 1); pointer-events: none;
+  transform: translate(calc(var(--x, 0) * 1px - 50%), calc(var(--y, 0) * 1px - 100%));
+  padding: var(--s-1); border-radius: var(--r-md); box-shadow: var(--shadow-float);
+  display: flex; flex-direction: column; align-items: center;
+}
+.seek-preview[hidden] { display: none; }
+.seek-preview__frame {
+  width: var(--preview-w); height: var(--preview-h); border-radius: var(--r-sm); overflow: hidden;
+  background: var(--preview-bg) var(--sheet, none) no-repeat;
+  background-position: calc(-1px * var(--fx, 0)) calc(-1px * var(--fy, 0)); background-size: auto;
+}
+.seek-preview__frame[hidden] { display: none; }
+.seek-preview__time {
+  font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text); white-space: nowrap;
+  text-align: center; padding: var(--s-1) var(--s-2) 0.375rem;
+}
+.seek-preview--time .seek-preview__time { padding: var(--s-1) var(--s-2); }
+.seek-preview--time { padding: 0; }
+.player__transport { grid-area: transport; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-evenly; gap: var(--s-1); } /* wraps only at large text sizes */
+.player__transport .icon-btn--play { position: relative; }
+.player__ring { position: absolute; inset: -0.25rem; width: auto; height: auto; border-width: 3px; }
+/* one line unless the volrow query below fires (large text) */
+.player__volume {
+  grid-area: volume; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); row-gap: var(--s-1);
+  container: volrow / inline-size;
+}
+/* M7.22.5: the margins hold the dragged thumb's overhang (24 x 1.17 / 2 = 14.04 px at 100 %):
+ * 0.6 x thumb = 14.4 px plus the 8 px gap keeps it 8.4 px clear of the level and of Mute. In rem
+ * like the thumb, so it holds at any text size. Pointer math uses the slider's own box. */
+.player__volume-slider { flex: 1 1 auto; min-width: 0; margin-inline: calc(var(--thumb-size) * 0.6); }
+.player__volume-level {
+  flex: none; min-width: 4ch; text-align: end; white-space: nowrap;
+  font-size: var(--fs-sm); color: var(--text-secondary);
+}
+/* large text: Mute and the level share line 1, the slider takes all of line 2 (never shrinks to its thumb) */
+@container volrow (max-width: 16rem) {
+  .player__volume-level { order: 2; margin-inline-start: auto; }
+  .player__volume-slider { order: 3; flex-basis: 100%; }
+}
+.player__secondary { grid-area: secondary; display: none; align-items: start; justify-content: space-evenly; gap: var(--s-2); }
+.player__sec { display: grid; justify-items: center; gap: 0.125rem; }
+.player__queue { display: none; }
+.player__line { display: none; }
+.player .icon-btn:disabled .icon { opacity: 0.6; }
+/* a disabled seek bar must not show an accent segment that reads as progress (M7.12 review) */
+.slider[aria-disabled="true"] .slider__buffered { opacity: 0.35; }
+
+/* Phone: a bottom sheet with detents (3.1). Peek is the mock-up. */
+@media (max-width: 699.98px) {
+  .player {
+    position: fixed; left: 0; right: 0; bottom: 0; width: 100%; max-width: 40rem; margin: 0 auto;
+    padding: 0 var(--s-4) calc(var(--s-3) + var(--safe-bottom));
+    border-radius: var(--r-2xl) var(--r-2xl) 0 0; border-bottom-width: 0;
+    box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-sheet-up);
+    overscroll-behavior: contain;
+  }
+  .player[data-detent="mini"] {
+    grid-template-areas: "info transport"; align-items: center;
+    min-height: calc(4.5rem + var(--safe-bottom)); padding-top: var(--s-3);
+  }
+  .player[data-detent="mini"] :is(.player__seek, .player__volume, .player__expand) { display: none; }
+  .player[data-detent="mini"] .player__transport > :not(.icon-btn--play) { display: none; }
+  .player[data-detent="mini"] .icon-btn--play { width: var(--target); height: var(--target); }
+  .player[data-detent="mini"] .icon-btn--play .icon { width: var(--icon-md); height: var(--icon-md); }
+  .player[data-detent="mini"] .player__title { font-size: var(--fs-md); }
+  /* tapping the title changes the detent: the handle covers the info area */
+  .player[data-detent="mini"] .player__handle {
+    position: absolute; top: 0; bottom: 0; left: 0; right: calc(var(--target) + var(--s-6)); width: auto; /* clear of Play */
+    height: auto; place-items: start center; padding: var(--s-1) 0 0 calc(var(--target) + var(--s-6)); /* grabber stays centred */
+  }
+  .player[data-detent="mini"] .player__line {
+    display: block; position: absolute; top: 0; left: var(--r-2xl); right: var(--r-2xl);
+    height: 2px; border-radius: var(--r-full); background: var(--fill-sunk); overflow: hidden;
+  }
+  .player[data-detent="mini"] .player__line::before {
+    content: ""; display: block; height: 100%; width: calc(var(--value, 0) * 100%); background: var(--slider-fill);
+  }
+  .player[data-detent="expanded"] {
+    grid-template-areas: "handle handle" "info expand" "meta meta" "seek seek" "transport transport"
+      "volume volume" "secondary secondary";
+    row-gap: var(--s-2); max-height: 88dvh; overflow-y: auto;
+  }
+  .player[data-detent="expanded"] :is(.player__meta, .player__secondary) { display: flex; }
+  .shell[data-player="expanded"]::after {
+    content: ""; position: fixed; inset: 0; z-index: calc(var(--z-sheet) - 1); background: var(--scrim);
+  }
+}
+
+/* ---- Device sheet and panel (5.2) -------------------------------------------------------- */
+.sheet {
+  position: fixed; inset: auto 0 0; width: 100%; max-width: 40rem; max-height: 88dvh;
+  margin: 0 auto; padding: 0; color: var(--text); overflow-y: auto; overscroll-behavior: contain;
+  border-radius: var(--r-2xl) var(--r-2xl) 0 0; border-bottom-width: 0;
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-sheet-up);
+}
+.sheet::backdrop { background: var(--scrim); }
+.sheet__inner { display: grid; gap: var(--s-4); padding: var(--s-4) var(--s-4) calc(var(--s-6) + var(--safe-bottom)); }
+.sheet__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.device-panel { display: grid; gap: var(--s-3); }
+.device-panel > .btn { justify-self: start; }
+.device-list { display: grid; gap: var(--s-2); margin: 0; padding: 0; list-style: none; }
+.device-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  column-gap: var(--s-3); row-gap: var(--s-1); padding: var(--s-3); border-radius: var(--r-lg);
+}
+.device-row__icon { color: var(--accent-text); align-self: start; }
+.device-row__text { display: grid; min-width: 0; }
+.device-row__name { font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.device-row__in-use { color: var(--accent-text); font-weight: var(--fw-semibold); }
+.device-row__profile, .device-row .select { grid-column: 2 / -1; }
+.device-row--manual { grid-template-columns: minmax(0, 1fr) auto; }
+.device-panel__line { display: flex; align-items: center; gap: var(--s-3); min-height: var(--target); }
+.device-panel__add { display: grid; gap: var(--s-2); }
+.device-panel__add-row { display: flex; gap: var(--s-2); }
+.device-panel__add-row .input { flex: 1 1 auto; min-width: 0; }
+.device-panel__manual { display: grid; gap: var(--s-2); }
+.field__error:empty { display: none; }
+
+/* ---- Playlist and Queue (5.3-5.5) --------------------------------------------------------- */
+.tab-count:empty { display: none; }
+.list-view { display: grid; gap: var(--s-2); }
+/* M7.22.1: the title has its own full-width line; meta + actions share line 2 */
+.list-view { container: listview / inline-size; }
+.list-head {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  column-gap: var(--s-3); row-gap: var(--s-1); min-height: 3.5rem;
+}
+.list-head > .list-title { grid-column: 1 / -1; }
+.list-head > .list-meta { grid-column: 1; align-self: center; margin: 0; }
+.list-head > .list-actions { grid-column: 2; }
+/* meta plus four 44 px buttons no longer fit (about 180 % text and up): the actions get line 3 */
+@container listview (max-width: 19rem) { .list-head > .list-actions { grid-column: 1 / -1; justify-content: flex-start; } }
+.list-title {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: var(--fs-2xl); letter-spacing: var(--tracking-title);
+  padding: var(--s-1); margin: calc(-1 * var(--s-1)); /* room for the switcher's focus ring inside the clip */
+}
+.list-title__btn {
+  display: inline-flex; align-items: center; gap: var(--s-2); max-width: 100%; min-height: var(--target);
+  padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit;
+  text-align: start; cursor: pointer; border-radius: var(--r-sm);
+}
+.list-title__btn:disabled { cursor: default; }
+.list-title__btn:disabled .icon { display: none; }
+.list-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-2); min-width: 0; }
+/* below 400 px: a 20 px title (like the brand, 5.1) */
+@media (max-width: 399.98px) { .list-title { font-size: var(--fs-xl); font-weight: var(--fw-bold); } }
+/* M7.22.6: a long name truncates; it never widens the sheet (no sideways scroll) */
+.playlist-choices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); }
+.playlist-choice { justify-content: space-between; min-width: 0; }
+.playlist-choice > .truncate { flex: 1 1 auto; min-width: 0; }
+.playlist-choice[aria-pressed="true"] { background: var(--accent-tint); color: var(--text); font-weight: var(--fw-semibold); }
+.playlist-choice__playing { display: inline-flex; align-items: center; gap: var(--s-1); flex: none; color: var(--accent-text); }
+.playlist-choice__playing[hidden] { display: none; }
+
+.row-list { display: grid; gap: var(--s-2); margin: 0; padding: 0; list-style: none; }
+.row { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* the row body is one button stretched over the row; the chip, grip and More sit above it */
+.row__body {
+  flex: 1 1 auto; display: flex; align-items: center; gap: var(--s-2); min-width: 0; min-height: var(--target);
+  padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: start; cursor: pointer;
+}
+.row__body > .row__title { flex: 0 1 auto; } /* the missing/error alert follows the title (5.5) */
+.row__body::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-lg); }
+.row__body:focus-visible { outline: none; }
+.row__body:focus-visible::after { outline: var(--focus-ring) solid var(--focus); outline-offset: 2px; }
+.row:has(.row__body:active) { background: var(--surface-pressed); transition: background-color var(--t-fast) var(--ease); }
+.row > :is(.row__grip, .play-chip, .row__more) { position: relative; z-index: 1; }
+.row__grip { cursor: grab; touch-action: none; }
+.row--fixed .row__grip { display: none; } /* Queue while shuffled: the order is not editable */
+.row__flag { display: inline-flex; flex: none; }
+.row__flag[hidden], .row-progress[hidden], .row .badge[hidden], .row__chip[hidden] { display: none; }
+.row__alert { width: var(--icon-sm); height: var(--icon-sm); color: var(--danger); }
+.row:has(.row__flag:not([hidden]) .row__alert) .row__title { color: var(--text-secondary); } /* missing / error (5.5) */
+.card--current .row__title { font-weight: var(--fw-semibold); }
+.row__dur { flex: none; color: var(--text-secondary); font-size: var(--fs-sm); white-space: nowrap; }
+/* M7.22.3: duration, mode badge, watched disc, track chips. Taps fall through to the row body
+ * (only the current row's "Why?" badge takes them). Wide rows: one line, durations aligned last. */
+.row__meta {
+  display: flex; flex: none; align-items: center; gap: var(--s-2); min-width: 0;
+  position: relative; z-index: 1; pointer-events: none;
+}
+.row__meta > button.badge { pointer-events: auto; }
+.row__meta > .row__dur { order: 9; }
+/* Narrow row list (phones, md column): two lines, the title alone on line 1 */
+@container rows (max-width: 29.99rem) {
+  .card--row.row {
+    display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-rows: auto auto;
+    column-gap: var(--s-2); row-gap: 0.125rem; padding-block: var(--s-2) var(--s-3); min-height: var(--row-h-2line);
+  }
+  .row > :is(.row__grip, .row__check) { grid-column: 1; grid-row: 1 / 3; }
+  .row > .play-chip { grid-column: 2; grid-row: 1 / 3; }
+  .row > .row__body { grid-column: 3; grid-row: 1; min-height: 1.5rem; }
+  .row > .row__meta { grid-column: 3; grid-row: 2; min-height: 1.5rem; }
+  .row__meta > .row__dur { order: 0; }
+  .row > .row__more { grid-column: 4; grid-row: 1 / 3; }
+}
+.card--current .row__dur { color: var(--accent-text); }
+.row__chip { display: none; }
+/* track chips only where the row list is at least 30rem wide, the icon-only badge threshold
+ * (designer D7, M7.13 review): from about 860 px and at lg, never in the md list column */
+@container rows (min-width: 30rem) { .row__chip:not([hidden]) { display: inline-flex; } }
+/* season/episode pill (5.5.1, M11.26.1): phone width and the two-line row only */
+.row__ep { display: none; border-radius: var(--r-full); }
+@media (max-width: 699.98px) {
+  @container rows (max-width: 29.99rem) {
+    .row__ep:not([hidden]) { display: inline-flex; }
+    .row > .row__meta { flex-wrap: wrap; row-gap: var(--s-1); } /* only an overflowing line 2 wraps */
+  }
+}
+.play-chip__ring { position: absolute; inset: 0.125rem; width: auto; height: auto; }
+.play-chip__mark[hidden], .play-chip__ring[hidden] { display: none; }
+/* drag (8): the lifted row follows the finger; a 2 px line marks where it lands */
+.row-list[data-dragging], .row-list[data-dragging] * { cursor: grabbing; }
+.row[data-lifted] {
+  z-index: 2; transform: translateY(var(--drag-y, 0)) scale(1.02);
+  background: var(--surface-raised); box-shadow: var(--shadow-float); /* opaque: rows under it never show through */
+}
+@media (prefers-reduced-motion: reduce) { .row[data-lifted] { transform: translateY(var(--drag-y, 0)); } }
+.row[data-drop]::before {
+  content: ""; position: absolute; left: calc(-1 * var(--s-3)); right: calc(-1 * var(--s-3)); height: 2px;
+  border-radius: var(--r-full); background: var(--accent-border); pointer-events: none;
+} /* runs 12 px past both row edges: the lifted row usually covers its middle */
+.row[data-drop="before"]::before { top: calc(-1 * var(--s-1) - 1px); }
+.row[data-drop="after"]::before { bottom: calc(-1 * var(--s-1) - 1px); }
+/* 200 % text on a phone (10, designer D7): the row wraps its trailing parts onto a second line
+ * and the view tabs stack, instead of pushing the page wider than the screen. In rem, so only
+ * large text sizes reach it (a 320 px phone at 100 % keeps one line). */
+.app-main, .view, .list-view, .row-list { grid-template-columns: minmax(0, 1fr); }
+.app-nav { container-type: inline-size; }
+@container rows (max-width: 16rem) {
+  .lib-row > .row__body { flex-basis: calc(100% - var(--target) - var(--s-2)); }
+  /* playlist rows: chip + title (up to 2 lines) on line 1; meta + More on line 2; the disc
+   * wraps under the duration, never under More */
+  .card--row.row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .row > .row__grip { display: none; }
+  .row > :is(.play-chip, .row__check) { grid-column: 1; grid-row: 1; margin-inline-start: 0; }
+  .row > .row__body { grid-column: 2 / 4; }
+  .row > .row__body > .row__title {
+    white-space: normal; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  }
+  .row > .row__meta { grid-column: 1 / 3; padding-inline-start: var(--s-2); flex-wrap: wrap; row-gap: var(--s-1); }
+  .row > .row__more { grid-column: 3; grid-row: 2; }
+  /* select mode: the checkbox gets its own column before the chip */
+  .row-list[data-selecting] > .card--row.row { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+  .row-list[data-selecting] > .row > .play-chip { grid-column: 2; }
+  .row-list[data-selecting] > .row > .row__body { grid-column: 3 / 5; }
+  .row-list[data-selecting] > .row > .row__meta { grid-column: 1 / 4; }
+  .row-list[data-selecting] > .row > .row__more { grid-column: 4; }
+}
+/* below 400 px the grip column of the two-line row is empty (not in select mode): pull the chip
+ * back over its gap */
+@media (max-width: 399.98px) {
+  @container rows (16rem < width < 30rem) {
+    .row-list:not([data-selecting]) > .row > .play-chip { margin-inline-start: calc(-1 * var(--s-2)); }
+  }
+}
+@container (max-width: 16rem) {
+  .app-nav .segmented { grid-auto-flow: row; border-radius: var(--r-xl); }
+}
+.empty-state {
+  display: grid; justify-items: center; gap: var(--s-2); padding: var(--s-8) var(--s-4);
+  border-radius: var(--r-xl); text-align: center;
+}
+.empty-state[hidden], .row-list[hidden] { display: none; }
+.empty-state__icon { width: 3rem; height: 3rem; color: var(--accent-text); }
+.empty-state__title { font-size: var(--fs-lg); font-weight: var(--fw-medium); }
+.empty-state .btn { margin-top: var(--s-2); }
+.list-nomatch { border-radius: var(--r-lg); overflow-wrap: anywhere; }
+/* Connecting (6): placeholder rows; base.css stops the pulse under reduced motion */
+.skeleton-row { pointer-events: none; }
+.skeleton-row > span {
+  flex: none; border-radius: var(--r-full); background: var(--fill-sunk);
+  animation: pulse 1.2s var(--ease) infinite alternate;
+}
+.skeleton-row__chip { width: 2.25rem; height: 2.25rem; margin-inline: 0.25rem; }
+.skeleton-row > .skeleton-row__title { flex: 0 1 12rem; height: 0.875rem; }
+.skeleton-row__dur { width: 2.5rem; height: 0.75rem; margin-left: auto; margin-right: var(--s-2); }
+.skeleton-row:nth-child(2) > .skeleton-row__title { flex-basis: 9rem; }
+.skeleton-row:nth-child(3) > .skeleton-row__title { flex-basis: 14rem; }
+
+/* row action sheet and playlist sheet: a title (and meta) over a list of items */
+.sheet__heading { display: grid; gap: var(--s-1); min-width: 0; }
+.sheet__title { overflow-wrap: anywhere; }
+.sheet__title:focus { outline: none; }
+.sheet__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.sheet__meta:empty { display: none; }
+.row-sheet__items { display: grid; gap: var(--s-1); }
+.row-sheet__items .menu__item { width: 100%; align-items: center; }
+.menu__text { display: grid; gap: 0; min-width: 0; }
+.menu__reason:empty { display: none; }
+
+/* ---- Playlist management (5.4, M7.18) ----------------------------------------------------- */
+@media (max-width: 699.98px) { :is(.list-actions, .app-menu) .only-wide { display: none; } }
+@media (min-width: 700px) { .list-actions .only-base { display: none; } }
+/* select mode: a checkbox in the grip's place; selected rows get the accent tint and border */
+.row__check { display: none; flex: none; pointer-events: none; }
+.row-list[data-selecting] .row__check { display: inline-block; }
+.row-list[data-selecting] .row__grip { display: none; }
+.row--selected:not(.card--current) { background: var(--accent-tint); border-color: var(--accent-border); }
+/* Narrow bar (designer M7.18 review): count + Done on top, the four actions as equal columns
+ * under them (labels may wrap to two lines); 200 % text drops to two columns. A bar of at least
+ * 46rem puts everything on one line: count, actions, Done. */
+.selection-bar {
+  position: sticky; top: calc(var(--header-h) + var(--s-2)); z-index: calc(var(--z-header) - 1);
+  container: selbar / inline-size;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-2); border-radius: var(--r-lg);
+}
+.selection-bar__top { display: contents; }
+.selection-bar__count { flex: 1 1 auto; padding-inline: var(--s-2); font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.selection-bar__top > .btn { order: 1; }
+.selection-bar__actions {
+  order: 2; flex: 1 1 100%; display: grid; gap: var(--s-2);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 4rem), 1fr));
+}
+.selection-bar__actions .btn {
+  padding: var(--s-1) var(--s-2); font-size: var(--fs-sm); line-height: 1.15; white-space: normal; text-align: center;
+}
+@container selbar (min-width: 46rem) {
+  .selection-bar__count { flex: 0 0 auto; }
+  .selection-bar__actions { order: 1; flex: 1 1 auto; display: flex; }
+  .selection-bar__actions .btn { padding: 0 var(--s-4); font-size: var(--fs-md); line-height: 1; white-space: nowrap; }
+  .selection-bar__top > .btn { order: 2; }
+}
+.selection-bar .btn[aria-disabled="true"] { color: var(--text-disabled); cursor: not-allowed; }
+/* blur hand-off while a sheet, menu or toast is up: base.css (.mat-bar) */
+/* list menus sit on the body (fixed), under their button, or above it near the bottom */
+.list-menu {
+  position: fixed; z-index: var(--z-menu); top: var(--menu-y); right: var(--menu-right);
+  max-width: calc(100vw - 2 * var(--s-4)); max-height: var(--menu-room); overflow-y: auto;
+}
+.list-menu[data-up] { top: auto; bottom: var(--menu-y); }
+a.menu__item { text-decoration: none; }
+a.menu__item[aria-disabled="true"] { pointer-events: none; }
+.playlist-sheet__body { display: grid; gap: var(--s-4); container: plsheet / inline-size; }
+/* 2 x 2 buttons; one column at large text */
+.playlist-manage { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); }
+.playlist-manage > .btn { min-width: 0; white-space: normal; line-height: 1.2; padding-inline: var(--s-3); text-align: center; }
+@container plsheet (max-width: 18rem) { .playlist-manage { grid-template-columns: minmax(0, 1fr); } }
+a.btn { text-decoration: none; }
+a.btn[aria-disabled="true"] { color: var(--text-disabled); pointer-events: none; }
+.playlist-form__actions, .confirm__actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.confirm .sheet__title { font-size: var(--fs-lg); }
+/* Keyboard shortcuts (8.1) */
+#keys-sheet-title:focus { outline: none; }
+.keys-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.keys-table :is(th, td) { padding: var(--s-2) 0; text-align: start; vertical-align: baseline; border-top: 1px solid var(--hairline); }
+.keys-table th { padding-right: var(--s-4); font-weight: var(--fw-regular); white-space: nowrap; }
+.keys-table kbd {
+  display: inline-block; min-width: 1.75rem; padding: 0 var(--s-1); text-align: center;
+  border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--fill); /* glass-border is white on the light sheet */
+  font: inherit; font-size: var(--fs-xs); line-height: 1.5rem;
+}
+
+/* ---- md (3.2): two columns, the now-playing card docked on the right ---------------------- */
+@media (min-width: 700px) {
+  .shell {
+    display: grid; align-items: start;
+    /* the card is capped at its 100 % text width, so 200 % text keeps a usable list column (M7.20.2) */
+    grid-template-columns: var(--s-5) minmax(0, 1fr) var(--s-5) min(var(--np-card-w), 320px) var(--s-5);
+    grid-template-rows: auto auto auto 1fr;
+    grid-template-areas: "head head head head head" ". top top top ." ". ban ban ban ." ". main . player .";
+  }
+  .app-header { grid-area: head; padding-inline: var(--s-5); }
+  .app-top, .app-banners, .app-main { max-width: none; padding-inline: 0; }
+  /* 200 % text: the tabs wrap under the card instead of squeezing it (M7.20.2) */
+  .app-top { grid-area: top; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-4); }
+  .device-card-wrap { flex: 1 1 0; max-width: 24rem; min-width: 15rem; }
+  .app-nav { flex: 1 1 0; min-width: 15rem; }
+  .app-banners { grid-area: ban; }
+  .app-main { grid-area: main; padding-bottom: var(--s-8); }
+  .player {
+    grid-area: player; position: sticky; top: calc(var(--header-h) + var(--s-4)); margin-top: var(--s-4);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "info" "meta" "seek" "transport" "volume" "secondary";
+    row-gap: var(--s-2); padding: var(--s-4); border-radius: var(--r-xl);
+  }
+  .player :is(.player__handle, .player__expand) { display: none; }
+  .player :is(.player__meta, .player__secondary) { display: flex; }
+  .sheet {
+    inset: 0; margin: auto; max-width: 30rem; max-height: min(88dvh, 44rem);
+    border-radius: var(--r-2xl); border-bottom-width: 1px; box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-float);
+  }
+}
+
+/* ---- lg (3.3): sidebar 208, content, the player bar docked at the bottom ------------------ */
+@media (min-width: 1024px) {
+  .shell {
+    max-width: var(--content-max); margin: 0 auto; height: calc(100dvh - var(--safe-top)); min-height: 0;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "side head" "side ban" "side main" "player player";
+    align-items: stretch;
+  }
+  .sidebar {
+    grid-area: side; display: flex; flex-direction: column; gap: var(--s-1);
+    padding: var(--s-4) var(--s-3); border-width: 0 1px 0 0; border-radius: 0; border-right-color: var(--hairline);
+    overflow-y: auto;
+  }
+  .sidebar__brand { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-1) var(--s-2) var(--s-4); }
+  .sidebar__brand-name { font-size: var(--fs-xl); font-weight: var(--fw-semibold); line-height: var(--lh-title);
+    letter-spacing: var(--tracking-title); overflow-wrap: anywhere; }
+  .sidebar__item {
+    display: flex; align-items: center; gap: var(--s-3); min-height: var(--target); padding: 0 var(--s-3);
+    border: 1px solid transparent; border-radius: var(--r-md); color: var(--text-secondary);
+    font-size: var(--fs-sm); font-weight: var(--fw-medium); text-decoration: none;
+  }
+  .sidebar__item[aria-current="page"] {
+    background: linear-gradient(90deg, var(--accent-tint-strong), var(--accent-tint));
+    border-color: var(--accent-border); color: var(--text);
+  }
+  .sidebar__item[aria-current="page"] .icon { color: var(--accent-text); }
+  .sidebar__dot { margin-left: auto; }
+  .sidebar__divider { margin: var(--s-3) var(--s-2); }
+  .app-header { grid-area: head; position: static; padding-inline: var(--s-5); }
+  .app-header .brand { display: none; }
+  .app-header__actions { gap: min(var(--s-2), 8px); }
+  .app-header__actions .icon-btn { width: min(var(--target), 44px); height: min(var(--target), 44px); }
+  /* the device card sits in the header row, left of the header buttons (3.3) */
+  .app-top {
+    grid-area: head; position: relative; z-index: calc(var(--z-header) + 1); align-self: center;
+    justify-self: start; width: min(26rem, calc(100% - 196px)); /* clear of Search, Power and More at 200 % text */ margin: 0; padding: 0 0 0 var(--s-5);
+  }
+  .app-nav { display: none; }
+  .shell[data-search] .app-top { display: none; } /* the card is part of the header row Search replaces */
+  /* compact card (44 high) centred in the 56 px header; the discovering line runs along the
+   * header's bottom edge instead of taking room under the card (designer, M7.12 review) */
+  .device-card-wrap { position: relative; max-width: none; min-width: 0; }
+  .device-card { min-height: var(--target); padding-block: 0.125rem; }
+  .device-card__text { gap: 0; }
+  .device-card__name { font-size: var(--fs-md); }
+  .device-card__status { font-size: var(--fs-xs); }
+  .discovering { position: absolute; left: 0; right: 0; bottom: -0.375rem; } /* on the hairline */
+  #view-devices .device-panel { max-width: 40rem; }
+  .app-banners { grid-area: ban; padding-inline: var(--s-5); }
+  .app-main { grid-area: main; overflow-y: auto; padding: var(--s-4) var(--s-5) var(--s-6); }
+  .player {
+    grid-area: player; position: static; margin: 0 var(--s-4) calc(var(--s-4) + var(--safe-bottom)); min-height: var(--player-bar-h);
+    /* minimums capped at their 100 % text px, so 200 % text wraps the secondary buttons (4 x 44
+     * + 3 x 8 = 200 px) instead of pushing the volume past the window (M7.20.2) */
+    grid-template-columns: minmax(min(10rem, 160px), 1fr) minmax(min(20rem, 320px), 32rem)
+      minmax(min(12.5rem, 200px), auto) minmax(min(8rem, 128px), 11rem);
+    grid-template-areas: "info transport secondary volume" "meta seek secondary volume";
+    align-items: center; column-gap: min(var(--s-4), 16px); row-gap: 0; padding: var(--s-2) var(--s-4);
+  }
+  .player .player__title { font-size: var(--fs-lg); }
+  /* the bar is 92 high: transport row + a short seek row. Inset so the thumb (at 0 or the end,
+   * dragged 1.17x) stays clear of the badge when 200 % text outgrows the capped column gap; 0 at
+   * 100 % text (M7.21.2) */
+  .player .player__seek {
+    height: 1.75rem; margin-inline: max(0px, calc(var(--thumb-size) * 0.6 - min(var(--s-4), 16px)));
+  }
+  .player__transport { justify-content: center; }
+  .player__secondary { align-items: center; flex-wrap: wrap; }
+  .player__sec .caption { display: none; }
+  .player__queue { display: inline-grid; }
+  /* the volume column (128-176 px) has no room for the level; the slider's aria-valuetext says it.
+   * Thumb margins off as before M7.22: they would push the slider under Mute at 100 % text */
+  .player__volume-level { display: none; }
+  /* the slider keeps a usable width: at 200 % text it wraps under Mute instead of shrinking to
+   * its thumb; at 100 % text it always fits beside Mute (M7.21.2) */
+  .player__volume { container-type: normal; } /* no volrow stacking in the bar: it wraps on its own (M7.21.2) */
+  .player__volume-slider { min-width: min(6rem, 96px); margin-inline: 0; }
+  #device-sheet { display: none; } /* the device panel is the #/devices view at lg */
+  /* M11.27: no playlist tabs at lg; the title is the switcher at every width (5.4) */
+  .selection-bar { top: 0; } /* the content column scrolls under the static header */
+}
+
+/* Offline (5.11): the last state stays visible, dimmed. Never on a container that holds the
+ * header or the player (a blurred child would only see the dimmed ancestor, 2.4). */
+.shell[data-link="offline"] .app-top,
+.shell[data-link="offline"] .app-main { opacity: 0.6; }
+
+/* ---- Toasts (5.11): bottom centre, above the player -------------------------------------- */
+.toasts {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: var(--z-toast);
+  bottom: calc(var(--sheet-h, 0px) + var(--s-3) + var(--safe-bottom));
+  display: grid; gap: var(--s-2); justify-items: center;
+  width: max-content; max-width: calc(100vw - 2 * var(--s-4)); pointer-events: none;
+}
+@media (min-width: 700px) and (max-width: 1023.98px) { .toasts { bottom: calc(var(--s-4) + var(--safe-bottom)); } }
+.toasts > .toast { pointer-events: auto; }
+
+/* ---- Library (5.7, M7.14) ----------------------------------------------------------------- */
+.lib-view { display: grid; gap: var(--s-2); grid-template-columns: minmax(0, 1fr); }
+/* designer M7.14 review: below md the tab pill already names the view; the heading stays for
+ * screen readers and the rows get the room (the bar and the Peek player leave little at 740 px) */
+@media (max-width: 699.98px) {
+  .lib-view > .list-title {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+}
+/* the roots list: a lone "Library" crumb would repeat the heading */
+.lib-view:has(> .lib-list:not([hidden]) > [data-kind="root"]) > .crumbs { display: none; }
+/* breadcrumbs: one line that scrolls sideways; each crumb a 44 px target */
+.crumbs { overflow-x: auto; scrollbar-width: none; }
+.crumbs__list { display: flex; align-items: center; margin: 0; padding: 0; list-style: none; white-space: nowrap; }
+.crumbs__item { display: flex; align-items: center; flex: none; }
+.crumbs__item + .crumbs__item::before { content: "\203A"; padding-inline: var(--s-1); color: var(--text-secondary); }
+.crumb {
+  min-height: var(--target); padding: 0 var(--s-2); border: 0; border-radius: var(--r-md);
+  background: none; color: var(--accent-text); font: inherit; cursor: pointer;
+}
+.crumb[aria-current] { color: var(--text); font-weight: var(--fw-semibold); cursor: default; }
+.crumb:focus-visible { outline: var(--focus-ring) solid var(--focus); outline-offset: -2px; }
+.lib-row__icon { color: var(--accent-text); }
+.lib-row[data-kind="other"] .lib-row__icon { color: var(--text-secondary); }
+.lib-row__body { gap: var(--s-3); padding-inline: var(--s-2); }
+.lib-row__text { display: grid; min-width: 0; }
+.lib-row__name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+.lib-row[data-kind="other"] .lib-row__name { color: var(--text-secondary); } /* dimmed, no checkbox */
+.lib-row:is([data-kind="media"], [data-kind="playlist"]) .row__check { display: inline-block; margin-inline-start: var(--s-2); }
+/* a folder's trailing select toggle (M7.20.8): 44 px, a checkbox look; above the row body's ::after */
+.lib-row__pick { position: relative; z-index: 1; flex: none; }
+.lib-row__box {
+  display: grid; place-items: center; width: 1.25rem; height: 1.25rem;
+  border: 2px solid var(--field-border); border-radius: 0.25rem; color: transparent;
+}
+.lib-row__box .icon { width: var(--icon-sm); height: var(--icon-sm); stroke-width: 3; }
+.lib-row__pick[aria-pressed="true"] .lib-row__box { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
+/* the filter and "Select all files" share a row; the button wraps under a narrow field */
+.lib-filter-row { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-2); }
+.lib-filter-row > .lib-filter { flex: 1 1 12rem; min-width: 0; }
+.lib-select-all { flex: none; }
+.lib-select-all[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+/* Continue card (5.7.1, M7.20.10): text, 3 px progress, [Resume]; the 96 x 54 slot waits for M8.2 */
+.continue-card {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s-3);
+  min-height: 4.5rem; padding: var(--s-3) var(--s-4);
+}
+.continue-card__text { display: grid; gap: var(--s-1); min-width: 0; }
+.continue-card__title {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: var(--fs-lg); font-weight: var(--fw-medium); line-height: var(--lh-title);
+}
+.continue-card__detail { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.continue-card__progress {
+  display: block; height: 3px; border-radius: var(--r-full); background: var(--fill-sunk); overflow: hidden;
+}
+.continue-card__progress::before {
+  content: ""; display: block; height: 100%; width: calc(var(--progress, 0) * 100%);
+  border-radius: inherit; background: var(--slider-fill);
+}
+.lib-more { justify-self: center; }
+/* the selection bar sits above the player (not under the header like the playlist one) */
+.lib-bar { position: sticky; top: auto; bottom: calc(var(--sheet-h, 0px) + var(--s-2)); }
+@media (min-width: 700px) { .lib-bar { bottom: var(--s-2); } } /* docked player: nothing to clear */
+/* the Add target sits between the count and the clear button (the Add button names it) */
+.lib-bar .select {
+  flex: 1 1 6rem; max-width: 14rem; min-width: 0; margin-inline-start: auto;
+  text-overflow: ellipsis; white-space: nowrap; overflow: hidden; /* a long target name (M7.23.2) */
+}
+.lib-bar .selection-bar__count { flex: 0 1 auto; }
+@container selbar (min-width: 46rem) { .lib-bar .selection-bar__top > .icon-btn { order: 2; } } /* clear goes last, like Done */
+/* focus and scrollIntoView keep rows clear of the sticky bar (WCAG 2.4.11) */
+html:has(.lib-bar:not([hidden])) { scroll-padding-bottom: calc(var(--sheet-h, 0px) + 8rem); }
+
+/* ---- Tracks sheet (5.8, M7.15) ------------------------------------------------------------ */
+.player__track { position: relative; }
+.player__changed { position: absolute; top: 0.5rem; right: 0.5rem; width: 0.375rem; height: 0.375rem; }
+.tracks { display: grid; gap: var(--s-5); }
+.tracks__section { display: grid; gap: var(--s-2); scroll-margin-top: 5.5rem; } /* clears the sticky head */
+/* long sheets keep the title and close button in view (opened at Subtitles or Style on a phone) */
+:is(.tracks-sheet, #plan-sheet) .sheet__head {
+  position: sticky; top: 0; z-index: 1; margin: calc(-1 * var(--s-4)) calc(-1 * var(--s-4)) 0;
+  padding: var(--s-4) var(--s-4) var(--s-2); background: var(--surface);
+}
+.tracks__h { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+.tracks__group { display: grid; gap: var(--s-1); }
+.tracks__radio {
+  display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); align-items: center; align-content: center; column-gap: var(--s-3);
+  min-height: var(--row-h); padding: var(--s-2) var(--s-3); border: 1px solid var(--border-subtle); border-radius: var(--r-lg);
+  background: var(--fill); color: var(--text); font: inherit; text-align: start; cursor: pointer;
+} /* the subtle border gives unselected rows an edge on the light panel (M7.15 designer polish 6) */
+.tracks__radio[aria-checked="true"] { background: var(--accent-tint); border-color: var(--accent-border); }
+.tracks__radio[aria-checked="false"] .tracks__check { visibility: hidden; }
+.tracks__check { color: var(--accent-text); grid-row: 1 / span 2; }
+.tracks__label { overflow-wrap: anywhere; }
+.tracks__note { grid-column: 2; color: var(--text-secondary); }
+.tracks__note:empty, .tracks__caption:empty { display: none; }
+.tracks__radio[aria-disabled="true"] { color: var(--text-disabled); cursor: not-allowed; }
+.tracks__caption { color: var(--text-secondary); }
+.tracks__add { justify-self: start; }
+.tracks__delay { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
+/* 44 px steps, a narrow field and a tighter Reset: the whole row (Reset too) fits the 326 px row
+ * of a 360 px phone and the 400 px lg panel; the field grows into what is left (M7.21.3) */
+.tracks__delay-input { flex: 1 1 3.5rem; min-width: 3.5rem; padding-inline: 0.125rem; text-align: center; }
+.tracks__step { padding-inline: var(--s-1); }
+/* s-2, not s-3: "+600.0 s" stays whole in the 360 px field (M7.21 review) */
+.tracks__reset { padding-inline: var(--s-2); }
+.tracks__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.tracks__pair { display: grid; gap: var(--s-2); }
+@media (min-width: 700px) { .tracks__pair { grid-template-columns: 3fr 2fr; } }
+.tracks__swatches { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.tracks__value { min-width: 3.25rem; text-align: end; color: var(--text-secondary); }
+.tracks [aria-disabled="true"] { cursor: not-allowed; }
+.tracks :is(.btn, .select, .input, .range, .swatch)[aria-disabled="true"] { opacity: 0.55; }
+.range { flex: 1 1 8rem; min-width: 6rem; height: var(--target); margin: 0; accent-color: var(--slider-fill); }
+.swatch-btn[aria-pressed="true"] { background: var(--accent-tint); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.swatch {
+  width: var(--target); height: var(--target); padding: var(--s-1); border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm); background: var(--fill); cursor: pointer;
+}
+.swatch[data-picked] { box-shadow: 0 0 0 2px var(--accent-border); }
+/* the preview is always the dark scene (subtitles sit on video): dark tokens via color-scheme */
+.style-preview {
+  color-scheme: dark; position: relative; width: 100%; max-width: 20rem; aspect-ratio: 16 / 9; overflow: hidden;
+  justify-self: center;
+  background:
+    linear-gradient(to top right, transparent 42%, color-mix(in srgb, var(--text-secondary) 35%, transparent) 42% 62%, transparent 62%),
+    linear-gradient(var(--track), var(--surface-sunk));
+}
+.style-preview__text {
+  position: absolute; left: 5%; right: 5%; top: var(--sub-top, auto); text-align: center;
+  font-size: var(--sub-size, 14px); line-height: 1.25; color: var(--sub-fg); font-weight: var(--fw-regular);
+}
+.style-preview__line { padding: 1px 4px; background: var(--sub-bg); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.style-preview[data-family="TV"] .style-preview__text { font-weight: var(--fw-semibold); }
+.style-preview[data-family="SANS_SERIF"] .style-preview__text { font-family: sans-serif; }
+.style-preview[data-family="MONOSPACED_SANS_SERIF"] .style-preview__text { font-family: monospace; }
+.style-preview[data-family="SERIF"] .style-preview__text { font-family: serif; }
+.style-preview[data-family="MONOSPACED_SERIF"] .style-preview__text { font-family: "Courier New", "Liberation Mono", monospace; }
+.style-preview[data-family="CASUAL"] .style-preview__text { font-family: "Comic Neue", "Comic Sans MS", cursive; }
+.style-preview[data-family="CURSIVE"] .style-preview__text { font-family: cursive; }
+.style-preview[data-family="SMALL_CAPITALS"] .style-preview__text { font-family: sans-serif; font-variant: small-caps; }
+.style-preview:is([data-font-style="BOLD"], [data-font-style="BOLD_ITALIC"]) .style-preview__text { font-weight: var(--fw-bold); }
+.style-preview:is([data-font-style="ITALIC"], [data-font-style="BOLD_ITALIC"]) .style-preview__text { font-style: italic; }
+.style-preview[data-edge="OUTLINE"] .style-preview__text {
+  text-shadow: -1.5px -1.5px 0 var(--sub-edge), 1.5px -1.5px 0 var(--sub-edge), -1.5px 1.5px 0 var(--sub-edge),
+    1.5px 1.5px 0 var(--sub-edge), 0 -1.5px 0 var(--sub-edge), 0 1.5px 0 var(--sub-edge), -1.5px 0 0 var(--sub-edge), 1.5px 0 0 var(--sub-edge);
+}
+.style-preview[data-edge="DROP_SHADOW"] .style-preview__text { text-shadow: 2px 2px 2px var(--sub-edge); }
+.style-preview[data-edge="RAISED"] .style-preview__text { text-shadow: -1px -1px 0 var(--sub-edge); }
+.style-preview[data-edge="DEPRESSED"] .style-preview__text { text-shadow: 1px 1px 0 var(--sub-edge); }
+.tracks__preview-caption { text-align: center; color: var(--text-secondary); }
+/* lg: a non-modal side panel docked above the player bar (5.8) */
+@media (min-width: 1024px) {
+  .tracks-sheet:not(:modal) {
+    /* above the bar's real height (--sheet-h; the bar grows past its 92 px minimum), its bottom
+     * margin and an 8 px gap: it overlapped the bar by 10 px before (M7.17 review) */
+    inset: auto var(--s-5) calc(var(--sheet-h, var(--player-bar-h)) + var(--s-4) + var(--safe-bottom) + var(--s-2)) auto;
+    margin: 0; width: 25rem; z-index: var(--z-sheet);
+    max-height: calc(100dvh - var(--sheet-h, var(--player-bar-h)) - var(--header-h) - var(--s-10));
+  }
+  /* the open panel never covers row actions: the main column gives up its width */
+  body:has(.tracks-sheet[open]:not(:modal)) .app-main { padding-inline-end: calc(25rem + 2 * var(--s-5)); }
+}
+
+/* ---- "Why transcoding?" sheet (5.9) ------------------------------------------------------- */
+.plan { display: grid; gap: var(--s-3); }
+.plan__summary { font-size: var(--fs-lg); font-weight: var(--fw-medium); }
+.plan__reasons, .plan__facts { display: grid; gap: var(--s-1); margin: 0; padding-inline-start: var(--s-5); }
+.plan__details[hidden] { display: none; }
+.plan__details > :not(summary) { margin-block: var(--s-2); }
+.plan__command {
+  max-height: 10rem; overflow: auto; padding: var(--s-3); white-space: pre-wrap; overflow-wrap: anywhere;
+  border-radius: var(--r-md); background: var(--surface-sunk); font-size: var(--fs-xs);
+}
+
+/* ---- Settings view (5.10) ----------------------------------------------------------------- */
+.settings { display: grid; gap: var(--s-4); max-width: 45rem; }
+.settings__index { display: flex; flex-wrap: wrap; gap: var(--s-2); } /* wraps: no chip is cut at 360 */
+.settings[data-tabs] .settings__chip[aria-selected="true"] { background: var(--accent-tint); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.settings__section { display: grid; gap: var(--s-3); padding: var(--s-4); scroll-margin-top: calc(var(--header-h) + var(--s-2)); }
+.settings__section[hidden] { display: none; }
+.settings__section > .btn { justify-self: start; }
+.settings__h { font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.settings__h:not(:first-child) { margin-top: var(--s-3); }
+.settings__switch { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-height: var(--target); }
+.settings__radios { display: grid; gap: var(--s-1); }
+.settings__radio { display: flex; align-items: center; gap: var(--s-3); min-height: var(--target); }
+.settings__roots { display: grid; gap: var(--s-2); margin: 0; padding: 0; list-style: none; }
+.settings__root {
+  display: flex; align-items: center; gap: var(--s-2); min-width: 0;
+  color: var(--text-secondary); font-size: var(--fs-sm);
+}
+.settings__root-icon { flex: none; color: var(--text-secondary); }
+.settings__root-name { min-width: 0; overflow-wrap: anywhere; }
+.settings__signout { margin-top: var(--s-1); }
+.settings__about {
+  background-image: radial-gradient(85% 65% at 50% 0%, color-mix(in srgb, var(--glow) 40%, transparent), transparent 72%);
+}
+.settings__about-body { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--s-4); }
+.settings__about-icon {
+  flex: none; width: min(4rem, 64px); height: min(4rem, 64px); border-radius: var(--r-md);
+}
+.settings__about-copy { flex: 1 1 12rem; display: grid; gap: var(--s-1); min-width: 0; }
+.settings__about-name {
+  font-size: var(--fs-xl); font-weight: var(--fw-bold); line-height: var(--lh-title);
+  letter-spacing: var(--tracking-title); overflow-wrap: anywhere;
+}
+.settings__about-desc { line-height: var(--lh-body); }
+.settings__about-meta {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  column-gap: var(--s-4); row-gap: var(--s-1); margin-top: var(--s-1);
+}
+.settings__about-version { margin: 0; overflow-wrap: anywhere; }
+.settings__about-link {
+  display: inline-flex; align-items: center; min-height: var(--target);
+  padding-inline: var(--s-1); margin-inline: calc(-1 * var(--s-1));
+  border-radius: var(--r-sm); color: var(--accent-text);
+  font-size: var(--fs-sm); font-weight: var(--fw-semibold); text-decoration: none;
+}
+@media (hover: hover) {
+  .settings__about-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+}
+@media (max-width: 699.98px) {
+  .settings__section, .settings :is(button, a, input, select) {
+    scroll-margin-top: calc(var(--header-h) + var(--s-2));
+    scroll-margin-bottom: calc(var(--sheet-h, 0px) + var(--s-4));
+  }
+}
+.settings__footer { color: var(--text-secondary); }
+
+/* ---- Error toast (5.11): stays until dismissed -------------------------------------------- */
+.toast--error { box-shadow: inset 4px 0 0 var(--danger), inset 0 1px 0 var(--glass-edge), var(--shadow-float); padding-block: var(--s-1); }
+.toast__icon { color: var(--danger); }
+.toast__text { flex: 1 1 auto; }
+
+/* ---- Computer shutdown (5.13, M11.21) ----------------------------------------------------- */
+.app-header .icon-btn.power-btn[data-open="true"] { border-color: var(--accent-border); }
+.app-header .icon-btn.power-btn[data-armed="true"] {
+  position: relative; border: 1.5px solid var(--warn); color: var(--warn);
+}
+.app-header .icon-btn.power-btn[data-armed="true"]::after {
+  content: ""; position: absolute; top: 0.4375rem; right: 0.4375rem;
+  width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: var(--warn);
+}
+.app-header .icon-btn.power-btn[data-unavailable="true"] { color: var(--text-disabled); }
+
+.power-popover {
+  position: fixed; z-index: var(--z-menu);
+  top: calc(var(--safe-top) + var(--header-h) + var(--s-1)); right: calc(var(--safe-right) + var(--s-4));
+  width: min(312px, calc(100vw - 2 * var(--s-4)));
+  max-height: calc(100dvh - var(--header-h) - var(--s-4)); overflow-y: auto;
+  border-radius: var(--r-xl); padding: var(--s-4); display: grid; gap: var(--s-3);
+}
+.power-popover__title { font-size: var(--fs-lg); font-weight: var(--fw-semibold); line-height: var(--lh-title); }
+.power-popover__title:focus { outline: none; }
+.power-popover__unavailable {
+  display: flex; align-items: flex-start; gap: var(--s-2); padding: var(--s-3);
+  border-radius: var(--r-md); background: var(--fill);
+  font-size: var(--fs-xs); color: var(--text-secondary); line-height: 1.35;
+}
+.power-popover__unavailable > .icon { flex: none; width: var(--icon-sm); height: var(--icon-sm); margin-top: 0.0625rem; }
+.power-popover__toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s-3);
+  min-height: var(--target); padding: var(--s-3); border-radius: var(--r-md); background: var(--fill); cursor: pointer;
+}
+.power-popover__toggle-copy { display: grid; gap: 0.125rem; min-width: 0; }
+.power-popover__toggle-label { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text); }
+.power-popover__toggle-cap { font-size: var(--fs-xs); color: var(--text-secondary); line-height: 1.3; }
+.power-popover__toggle[data-disabled="true"] { cursor: not-allowed; }
+.power-popover__toggle[data-disabled="true"] :is(.power-popover__toggle-label, .power-popover__toggle-cap) { color: var(--text-disabled); }
+
+.power-armed {
+  align-items: center; flex-wrap: nowrap; gap: var(--s-2);
+  padding: var(--s-2) var(--s-3) var(--s-2) var(--s-4);
+}
+.power-armed > .icon { flex: none; width: 1.125rem; height: 1.125rem; }
+.power-armed__text { flex: 1 1 auto; min-width: 0; font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.power-armed__btn { flex: none; padding: 0 var(--s-3); font-size: var(--fs-sm); }
+@container (max-width: 16rem) {
+  .power-armed { flex-wrap: wrap; padding-left: var(--s-3); }
+  .power-armed__btn { flex-basis: 100%; }
+}
+
+.power-modal {
+  position: fixed; inset: 0; margin: auto; padding: 0; color: var(--text);
+  width: min(344px, calc(100vw - 2 * var(--s-4))); max-height: 88dvh; overflow-y: auto;
+  overscroll-behavior: contain; border-radius: var(--r-2xl);
+}
+.power-modal::backdrop { background: var(--scrim); }
+.power-modal__inner { display: grid; gap: var(--s-3); padding: var(--s-6) var(--s-5) var(--s-5); text-align: center; }
+.power-modal--left .power-modal__inner { text-align: start; }
+.power-modal__icon-ring {
+  width: 3.5rem; height: 3.5rem; border-radius: 50%; justify-self: center;
+  display: grid; place-items: center;
+  background: var(--fill-sunk); border: 1.5px solid var(--danger); color: var(--danger);
+}
+.power-modal__icon-ring .icon { width: 1.75rem; height: 1.75rem; }
+.power-modal__title { font-size: var(--fs-xl); font-weight: var(--fw-semibold); line-height: var(--lh-title); }
+.power-modal__num {
+  font-size: 2.75rem; line-height: 1.05; font-weight: var(--fw-bold);
+  color: var(--danger); margin: 0.125rem 0;
+}
+.power-modal__body { font-size: var(--fs-sm); color: var(--text-secondary); line-height: 1.4; }
+.power-progress {
+  width: 100%; height: var(--groove); border-radius: var(--r-full);
+  background: var(--fill-sunk); overflow: hidden;
+}
+.power-progress__fill {
+  display: block; height: 100%; width: calc(var(--progress, 1) * 100%);
+  border-radius: inherit; background: var(--danger);
+  transition: width var(--t-base) linear;
+}
+@media (prefers-reduced-motion: reduce) { .power-progress__fill { transition: none; } }
+.power-modal__cancel { min-height: 3.25rem; }
+.power-confirm__head { display: flex; align-items: center; gap: var(--s-3); }
+.power-confirm__head > .icon { flex: none; width: var(--icon-lg); height: var(--icon-lg); color: var(--danger); }
+.power-confirm__actions {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-3); margin-top: var(--s-2);
+}
+.power-confirm__actions > .btn { min-width: 0; white-space: normal; line-height: 1.2; padding: var(--s-2) var(--s-3); text-align: center; }

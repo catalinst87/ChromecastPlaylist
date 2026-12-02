@@ -1,0 +1,19 @@
+<!-- Derived from lucide-static v0.460.0 "globe" (ISC): the globe cut back around a warning badge in the bottom-right corner (ChromecastPlaylist, M11.22). -->
+<svg
+  class="lucide lucide-globe-alert"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M10.588 21.9A10 10 0 1 1 21.9 10.588" />
+  <path d="M9.657 18.731A14.5 14.5 0 0 1 12 2" />
+  <path d="M12 2A14.5 14.5 0 0 1 15.848 9.906" />
+  <path d="M2 12L12.157 12" />
+  <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M18 12a6 6 0 1 1 0 12a6 6 0 1 1 0 -12ZM16.8 13.2h2.4v4.8h-2.4ZM16.8 19.2h2.4v2.4h-2.4Z" />
+</svg>

@@ -1,0 +1,84 @@
+/* Layout of the style preview only (not shipped). Tokens only, except the worst-case lanes,
+ * which are fixed test colours on purpose. */
+.pv-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+.pv-header {
+  position: sticky; top: 0; z-index: var(--z-header);
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s-3);
+  min-height: var(--header-h); padding: var(--s-2) var(--s-4);
+  border-width: 0 0 1px; border-radius: 0; box-shadow: none; border-bottom-color: var(--hairline);
+}
+.pv-brand { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }
+.pv-brand > div { min-width: 0; }
+.pv-brand__glyph { width: var(--icon-xl); height: var(--icon-xl); color: var(--accent-text); }
+.pv-brand__name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-xl); font-weight: var(--fw-bold); letter-spacing: var(--tracking-title); line-height: var(--lh-title); }
+.pv-actions { display: flex; gap: var(--s-2); flex: none; }
+@media (max-width: 399.98px) { .pv-brand__name { font-size: var(--fs-lg); } }
+
+.pv-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-6); max-width: 72rem; margin: 0 auto;
+  padding: var(--s-4) var(--s-4) 20rem; }
+.pv-app { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); max-width: 40rem; width: 100%; margin: 0 auto; }
+
+.pv-device { display: flex; align-items: center; gap: var(--s-3); width: 100%; min-height: 4rem;
+  color: var(--text); text-align: start; cursor: pointer; font: inherit; }
+.pv-device__icon { width: var(--icon-xl); height: var(--icon-xl); color: var(--accent-text); }
+.pv-device__text { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.pv-device__name { font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.pv-inline { display: inline-flex; align-items: center; gap: var(--s-2); }
+
+.pv-title-row { display: flex; align-items: center; gap: var(--s-3); }
+.pv-title { flex: 1; min-width: 0; }
+.pv-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-2); }
+.pv-more { color: var(--text-secondary); margin-inline: var(--s-2); }
+.pv-rowtitle--current { font-weight: var(--fw-semibold); }
+.pv-accent { color: var(--accent-text); }
+.pv-dur { display: inline-flex; align-items: center; gap: var(--s-1); flex: none; }
+.pv-p40 { --progress: 0.4; }
+.pv-p25 { --progress: 0.25; }
+
+.pv-gallery { display: grid; gap: var(--s-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
+.pv-block { min-width: 0; display: grid; gap: var(--s-3); align-content: start; }
+.pv-block--wide { grid-column: 1 / -1; }
+.pv-block--bare { padding: 0; }
+.pv-wrap { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.pv-center { justify-content: center; }
+.pv-end { justify-content: flex-end; }
+.pv-transport { display: flex; align-items: center; justify-content: space-evenly; gap: var(--s-1); }
+.pv-switchrow { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-height: var(--target); }
+.pv-floating { justify-items: start; }
+.pv-dialog { width: 100%; padding: var(--s-5); border-radius: var(--r-2xl); display: grid; gap: var(--s-2); }
+.menu__item .caption { margin-inline-start: auto; }
+
+/* Worst-case lanes: solid blocks under each material (larger than the 24 px blur). */
+.pv-worst { display: grid; gap: var(--s-3); }
+.pv-worst__lane { display: grid; gap: var(--s-3); padding: var(--s-5); border-radius: var(--r-lg);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.pv-worst__lane--white { background: #ffffff; }
+.pv-worst__lane--black { background: #000000; }
+.pv-worst__lane--accent { background: var(--accent); }
+.pv-panel { display: grid; gap: 2px; padding: var(--s-3) var(--s-4); border-radius: var(--r-lg); color: var(--text); }
+
+/* Sliders in the preview get fixed values; the app sets --value through the CSSOM. */
+.pv-v35 { --value: 0.356; --buf-start: 0.356; --buf-end: 0.62; }
+.pv-v60 { --value: 0.6; }
+
+/* Player sheet in its Peek detent. */
+.pv-player {
+  position: fixed; left: 50%; bottom: 0; z-index: var(--z-sheet);
+  width: min(100%, 40rem); transform: translateX(-50%);
+  display: grid; gap: var(--s-1); padding: 0 var(--s-5) calc(var(--s-4) + var(--safe-bottom));
+  border-radius: var(--r-2xl) var(--r-2xl) 0 0; border-bottom-width: 0;
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-sheet-up);
+}
+.pv-handle { display: grid; place-items: center; height: var(--target); width: 100%;
+  border: 0; background: none; cursor: pointer; margin-bottom: calc(-1 * var(--s-2)); }
+.pv-player__title { font-size: var(--fs-xl); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-title); }
+.pv-volume { display: flex; align-items: center; gap: var(--s-2); }
+.pv-volume .slider { flex: 1; }
+
+@media (min-width: 1024px) {
+  .pv-main { grid-template-columns: 26rem minmax(0, 1fr); align-items: start; }
+  .pv-app { position: sticky; top: calc(var(--header-h) + var(--s-4)); }
+  .pv-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+

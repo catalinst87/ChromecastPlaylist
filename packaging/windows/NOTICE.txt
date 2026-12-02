@@ -1,0 +1,39 @@
+ChromecastPlaylist for Windows: licences and source code
+=======================================================
+
+The ChromecastPlaylist application code is under the MIT licence (LICENSE in this folder).
+This Windows build also contains third-party programs and libraries under their own licences.
+Their licence texts are in this folder ("licenses") and in the *.dist-info folders next to it.
+
+FFmpeg (ffmpeg.exe, ffprobe.exe in the "ffmpeg" folder)
+-------------------------------------------------------
+FFmpeg is a separate program. ChromecastPlaylist only starts it as another process; the two are
+not linked. The bundled build is configured with --enable-gpl (it includes libx264), so it is
+under the GNU General Public License: version 3 if its configuration also has
+--enable-version3, else version 2 or later. Its own licence file is in "licenses\ffmpeg".
+The exact version and configuration are in "licenses\ffmpeg\ffmpeg-version.txt".
+
+Source offer: the complete corresponding source code of the bundled FFmpeg build (FFmpeg and the
+libraries compiled into it, with the build scripts) is published next to this installer on the
+project's release page. For at least three years after this release, anyone may also ask the
+project maintainers for a copy of that source, for no more than the cost of copying it.
+
+You may replace ffmpeg.exe and ffprobe.exe with another build, or set your own ffmpeg in the
+app's settings.
+
+Qt and PySide6 (the Qt6*.dll files and the PySide6 and shiboken6 folders)
+-------------------------------------------------------------------------
+Qt for Python (PySide6, Shiboken6) and the Qt libraries are used under the GNU Lesser General
+Public License version 3 (LGPL-3.0.txt, which refers to GPL-3.0.txt). They are unmodified and
+are shipped as separate, replaceable shared libraries: you may replace them with your own build
+of the same version (PySide6-Essentials, see its dist-info folder for the version). The source is
+available from https://download.qt.io/official_releases/QtForPython/ and
+https://download.qt.io/official_releases/qt/ , and on request from the project maintainers for
+at least three years after this release.
+
+Other Python packages
+---------------------
+pychromecast, zeroconf, aiohttp, pysubs2, charset-normalizer, platformdirs, segno, protobuf and
+their dependencies: see the licence files in their *.dist-info folders. The icons are from Lucide
+(ISC licence, see THIRD_PARTY.md). Python itself is under the PSF License Agreement
+(python3*.dll).

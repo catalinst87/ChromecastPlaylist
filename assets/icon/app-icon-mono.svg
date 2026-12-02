@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>ChromecastPlaylist</title>
+  <!-- tray glyph: small-variant shapes (play, one arc, dot) filling the canvas; play moved 1.5 units right so it stays 2 px clear of the arc at 16 px; the app swaps color="#000000" for the panel ink -->
+  <g color="#000000" transform="translate(10.4 1.6) scale(44)" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11.3 2.2 L11.3 12.2 L19.8 7.2 Z" fill="currentColor" stroke-width="3.0"/>
+    <circle cx="3.45" cy="20.55" r="1.86" fill="currentColor" stroke="none"/>
+    <path d="M3 14.5 A6.5 6.5 0 0 1 9.5 21" stroke-width="3.0"/>
+  </g>
+</svg>

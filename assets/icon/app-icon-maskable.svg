@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>ChromecastPlaylist</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1c3042"/>
+      <stop offset="1" stop-color="#07111c"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="550" cy="448" r="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2dfaea" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#2dfaea" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="halo2" cx="180" cy="900" r="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8c52ff" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#8c52ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tri" x1="0" y1="1" x2="0" y2="13" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ffff5"/>
+      <stop offset="1" stop-color="#2dfaea"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="1"/>
+    </filter>
+  </defs>
+  <!-- full bleed, no rim: the platform mask cuts the edges -->
+  <path d="M0 0H1024V1024H0Z" fill="url(#bg)"/>
+  <path d="M0 0H1024V1024H0Z" fill="url(#halo)"/>
+  <path d="M0 0H1024V1024H0Z" fill="url(#halo2)"/>
+  <!-- master glyph scaled to 80 % around the centre: farthest point (dot) 330 units out, glow edge under 409.6 -->
+  <g transform="translate(512 512) scale(0.8) translate(-512 -512)">
+  <g transform="translate(172.8 140.8) scale(32.0)" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.75" filter="url(#glow)">
+    <path d="M9.8 2.2 L9.8 12.2 L18.3 7.2 Z" fill="#2dfaea" stroke="#2dfaea" stroke-width="2.3"/>
+    <circle cx="3.45" cy="20.55" r="1.43" fill="#2dfaea"/>
+    <path d="M3 16.5 A4.5 4.5 0 0 1 7.5 21" stroke="#6ea0ff" stroke-width="2.3"/>
+    <path d="M3 13 A8 8 0 0 1 11 21" stroke="#a77bff" stroke-width="2.3"/>
+  </g>
+  <g transform="translate(172.8 140.8) scale(32.0)" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M9.8 2.2 L9.8 12.2 L18.3 7.2 Z" fill="url(#tri)" stroke="url(#tri)" stroke-width="2.3"/>
+    <circle cx="3.45" cy="20.55" r="1.43" fill="#2dfaea"/>
+    <path d="M3 16.5 A4.5 4.5 0 0 1 7.5 21" stroke="#6ea0ff" stroke-width="2.3"/>
+    <path d="M3 13 A8 8 0 0 1 11 21" stroke="#a77bff" stroke-width="2.3"/>
+  </g>
+  </g>
+</svg>

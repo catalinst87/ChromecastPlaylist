@@ -1,0 +1,413 @@
+<!doctype html>
+<!-- The web remote's shell (M7.11, M7.12; docs/design/web-ui.md 3-6, 5.2, 5.6, 5.11, 5.12). No inline script or
+     style (CSP); js/theme.js runs first and blocking so the theme is set before the first paint. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ChromecastPlaylist</title>
+  <meta name="theme-color" content="#07111c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Cast Remote">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="/static/icons/favicon-16.png" sizes="16x16" type="image/png">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" sizes="180x180">
+  <script src="/static/js/theme.js"></script>
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/components.css">
+  <script type="module" src="/static/js/app.js"></script>
+</head>
+<body>
+  <!-- Login (5.12) -->
+  <main id="login" class="login" hidden>
+    <form id="login-form" class="card login__card" novalidate>
+      <svg class="icon login__glyph" aria-hidden="true"><use href="/static/icons.svg#i-brand"/></svg>
+      <h1 class="login__title">ChromecastPlaylist</h1>
+      <p class="text-secondary login__sub">Remote</p>
+      <p id="login-notice" class="banner banner--info login__notice" hidden>
+        <span class="banner__text">You were signed out. Enter the PIN again.</span>
+      </p>
+      <div class="field">
+        <label class="field__label" for="pin">PIN</label>
+        <div class="login__pin-row">
+          <input id="pin" class="input login__pin" type="password" inputmode="numeric" pattern="[0-9]*"
+                 autocomplete="current-password" maxlength="12" aria-describedby="pin-hint login-error">
+          <button id="pin-show" class="btn" type="button" aria-label="Show PIN" aria-controls="pin">Show</button>
+        </div>
+        <p id="pin-hint" class="field__hint">Find the PIN in the desktop app: menu &gt; Web interface.</p>
+      </div>
+      <button id="sign-in" class="btn btn--primary btn--block login__submit" type="submit" disabled>
+        <span class="spinner login__spinner" aria-hidden="true" hidden></span>
+        <span id="sign-in-label">Sign in</span>
+      </button>
+      <p id="login-error" class="field__error login__error" role="alert"></p>
+    </form>
+  </main>
+
+  <!-- Shell (3, 4). One DOM for all sizes: components.css places it as the phone column (base),
+       the two-column grid (md) or the sidebar grid with the player bar (lg). -->
+  <div id="shell" class="shell" data-link="connecting" hidden>
+    <a class="skip-link" href="#main">Skip to playlist</a>
+
+    <!-- lg only (3.3): the tabs become the sidebar's nav items -->
+    <nav id="sidebar" class="sidebar mat-bar" aria-label="Views">
+      <div class="sidebar__brand">
+        <svg class="icon brand__glyph" aria-hidden="true"><use href="/static/icons.svg#i-brand"/></svg>
+        <span class="sidebar__brand-name">ChromecastPlaylist</span>
+      </div>
+      <a class="sidebar__item" href="#/" data-route="#/">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-list"/></svg>Playlist
+      </a>
+      <a class="sidebar__item" href="#/queue" data-route="#/queue">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-layers"/></svg>Queue
+      </a>
+      <a class="sidebar__item" href="#/library" data-route="#/library">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-folder"/></svg>Library
+      </a>
+      <hr class="separator sidebar__divider" aria-hidden="true">
+      <a class="sidebar__item" href="#/devices" data-route="#/devices">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-monitor"/></svg>Devices
+        <span id="sidebar-device-dot" class="dot dot--warn sidebar__dot" hidden></span>
+        <span id="sidebar-device-note" class="sr-only" hidden>, no device connected</span>
+      </a>
+      <a class="sidebar__item" href="#/settings" data-route="#/settings">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg>Settings
+      </a>
+    </nav>
+
+    <header class="app-header mat-bar">
+      <div class="brand">
+        <svg class="icon brand__glyph" role="img" aria-label="ChromecastPlaylist"><use href="/static/icons.svg#i-brand"/></svg>
+        <div class="brand__text" aria-hidden="true">
+          <span class="brand__name">ChromecastPlaylist</span>
+          <span class="caption">Remote</span>
+        </div>
+      </div>
+      <!-- Search (4): replaces the brand and the buttons while open; filters the lists by title -->
+      <div id="search-row" class="search-row" role="search" hidden>
+        <svg class="icon search-row__icon" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg>
+        <input id="search" class="input search-row__input" type="search" aria-label="Search titles"
+               placeholder="Search titles" autocomplete="off" spellcheck="false" enterkeyhint="search">
+        <button id="search-close" class="icon-btn" type="button" aria-label="Close search">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-x"/></svg>
+        </button>
+      </div>
+      <div class="app-header__actions">
+        <button id="search-btn" class="icon-btn hide-narrow" type="button" aria-label="Search" aria-controls="search-row"
+                aria-expanded="false">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg>
+        </button>
+        <button id="power-btn" class="icon-btn power-btn" type="button" aria-label="Computer power"
+                aria-haspopup="dialog" aria-expanded="false" aria-controls="power-popover">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>
+        </button>
+        <button id="more-btn" class="icon-btn" type="button" aria-label="More" aria-haspopup="menu"
+                aria-expanded="false" aria-controls="more-menu">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-ellipsis"/></svg>
+        </button>
+      </div>
+    </header>
+    <!-- outside the header: a blurred menu inside the blurred header would only see the header (2.4) -->
+    <div id="more-menu" class="menu mat-popover app-menu" role="menu" aria-label="More" hidden>
+      <button class="menu__item only-narrow" type="button" role="menuitem" id="search-item">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg>Search
+      </button>
+      <hr class="separator only-narrow" aria-hidden="true">
+      <button class="menu__item" type="button" role="menuitem" data-go="#/settings">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg>Settings
+      </button>
+      <button id="why-item" class="menu__item" type="button" role="menuitem" aria-haspopup="dialog" hidden>
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-cpu"/></svg>Why transcoding?
+      </button>
+      <hr class="separator" aria-hidden="true">
+      <div role="group" aria-labelledby="theme-label">
+        <p id="theme-label" class="caption menu__label">Theme of this remote</p>
+        <button class="menu__item" type="button" role="menuitemradio" aria-checked="true" data-theme-choice="system">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-monitor-smartphone"/></svg>
+          <span class="menu__item-label">System</span>
+          <svg class="icon menu__check" aria-hidden="true"><use href="/static/icons.svg#i-check"/></svg>
+        </button>
+        <button class="menu__item" type="button" role="menuitemradio" aria-checked="false" data-theme-choice="light">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-sun"/></svg>
+          <span class="menu__item-label">Light</span>
+          <svg class="icon menu__check" aria-hidden="true"><use href="/static/icons.svg#i-check"/></svg>
+        </button>
+        <button class="menu__item" type="button" role="menuitemradio" aria-checked="false" data-theme-choice="dark">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-moon"/></svg>
+          <span class="menu__item-label">Dark</span>
+          <svg class="icon menu__check" aria-hidden="true"><use href="/static/icons.svg#i-check"/></svg>
+        </button>
+      </div>
+      <hr class="separator only-wide" aria-hidden="true">
+      <button id="keys-btn" class="menu__item only-wide" type="button" role="menuitem" aria-haspopup="dialog">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-keyboard"/></svg>Keyboard shortcuts
+      </button>
+      <hr class="separator" aria-hidden="true">
+      <div role="group" aria-labelledby="computer-label">
+        <p id="computer-label" class="caption menu__label">Computer</p>
+        <p id="more-power-hint" class="caption menu__hint" hidden></p>
+        <button id="more-power-after" class="menu__item" type="button" role="menuitemcheckbox" aria-checked="false" data-write>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-timer"/></svg>
+          <span class="menu__item-label">Shut down after current file</span>
+          <svg class="icon menu__check" aria-hidden="true"><use href="/static/icons.svg#i-check"/></svg>
+        </button>
+        <button id="more-power-now" class="menu__item menu__item--danger" type="button" role="menuitem" aria-haspopup="dialog" data-write>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>Shut down computer now...
+        </button>
+      </div>
+      <hr class="separator" aria-hidden="true">
+      <button id="sign-out" class="menu__item" type="button" role="menuitem">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-log-out"/></svg>Sign out
+      </button>
+    </div>
+    <!-- outside the header: a blurred popover inside the blurred header would only see the header (2.4) -->
+    <div id="power-popover" class="mat-popover power-popover" role="dialog" aria-labelledby="power-popover-title" hidden>
+      <h2 id="power-popover-title" class="power-popover__title" tabindex="-1">Computer power</h2>
+      <div id="power-popover-unavailable" class="power-popover__unavailable" hidden>
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-info"/></svg>
+        <span id="power-popover-unavailable-text"></span>
+      </div>
+      <label id="power-after-row" class="power-popover__toggle" for="power-after-switch">
+        <span class="power-popover__toggle-copy">
+          <span class="power-popover__toggle-label">Shut down after current file</span>
+          <span id="power-after-cap" class="power-popover__toggle-cap">Turns off this computer when the current file finishes.</span>
+        </span>
+        <input id="power-after-switch" type="checkbox" role="switch" class="switch"
+               aria-label="Shut down after current file" aria-describedby="power-after-cap" data-write>
+      </label>
+      <hr class="separator" aria-hidden="true">
+      <button id="power-now-btn" class="btn btn--danger btn--block" type="button" aria-haspopup="dialog" data-write>
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>Shut down computer now...
+      </button>
+    </div>
+
+    <!-- device card (5.2) and tabs (5.3): stacked on phones, one row from md; the card sits in
+         the header row at lg. Until the first snapshot it says "Connecting..." (6, M7.20.5). -->
+    <div class="app-top">
+      <div class="device-card-wrap">
+        <button id="device-card" class="card device-card" type="button" aria-haspopup="dialog"
+                aria-label="Device: Choose a device, Connecting...">
+          <svg class="icon icon--xl device-card__icon" aria-hidden="true"><use href="/static/icons.svg#i-monitor"/></svg>
+          <span class="device-card__text">
+            <span class="device-card__name">Choose a device</span>
+            <span class="device-card__status">
+              <span class="dot dot--hollow" aria-hidden="true"></span>
+              <span class="device-card__status-text">Connecting...</span>
+            </span>
+          </span>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-chevron-down"/></svg>
+        </button>
+        <div id="device-discovering" class="discovering" aria-hidden="true" hidden></div>
+      </div>
+      <nav class="app-nav" aria-label="Views">
+        <div class="segmented" role="tablist" aria-label="Views">
+          <button id="tab-playlist" class="segmented__item" type="button" role="tab" aria-controls="view-playlist" data-route="#/">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-list"/></svg>Playlist
+          </button>
+          <button id="tab-queue" class="segmented__item" type="button" role="tab" aria-controls="view-queue" data-route="#/queue">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-layers"/></svg>Queue
+            <span id="tab-queue-count" class="num tab-count"></span>
+          </button>
+          <button id="tab-library" class="segmented__item" type="button" role="tab" aria-controls="view-library" data-route="#/library">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-folder"/></svg>Library
+          </button>
+        </div>
+      </nav>
+    </div>
+
+    <div class="app-banners">
+      <div id="link-banner" class="banner banner--warn link-banner" role="status" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="banner__text">Connection lost. Reconnecting...</span>
+        <button id="retry-now" class="btn" type="button" hidden>Retry now</button>
+      </div>
+      <div id="power-armed-banner" class="banner banner--warn power-armed" role="status" hidden>
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>
+        <span class="banner__text power-armed__text">Shut down after current file</span>
+        <button id="power-disarm" class="btn power-armed__btn" type="button"
+                aria-label="Cancel shutdown after current file" data-write>Turn off</button>
+      </div>
+      <div id="banner-slot" class="banner-slot"></div>
+    </div>
+
+    <main id="main" class="app-main" tabindex="-1">
+      <section id="view-playlist" class="view" role="tabpanel" aria-labelledby="tab-playlist" data-view="playlist" hidden></section>
+      <section id="view-queue" class="view" role="tabpanel" aria-labelledby="tab-queue" data-view="queue" hidden></section>
+      <section id="view-library" class="view" role="tabpanel" aria-labelledby="tab-library" data-view="library" hidden></section>
+      <section id="view-devices" class="view" aria-labelledby="devices-title" data-view="devices" hidden></section>
+      <section id="view-settings" class="view" aria-labelledby="settings-title" data-view="settings" hidden></section>
+    </main>
+
+    <!-- Player (5.6): sheet with detents (base), docked card (md), bar (lg) -->
+    <section id="player" class="player mat-bar" aria-label="Now playing" data-detent="peek">
+      <div class="player__line" aria-hidden="true"></div>
+      <button id="player-handle" class="player__handle" type="button" aria-label="Player size: Peek">
+        <span class="handle" aria-hidden="true"></span>
+      </button>
+      <div class="player__info">
+        <p id="player-title" class="player__title truncate">Nothing playing</p>
+        <p id="player-status" class="player__status text-secondary num">Connecting...</p>
+      </div>
+      <button id="p-expand" class="icon-btn icon-btn--ghost player__expand" type="button"
+              aria-label="Expand player" aria-expanded="false" aria-controls="player">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-chevron-up"/></svg>
+      </button>
+      <div class="player__meta">
+        <span id="player-device" class="player__device text-secondary truncate"></span>
+        <span id="player-badge" class="badge" hidden>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-zap"/></svg>
+          <span class="sr-only">Mode: </span><span class="badge__label"></span>
+        </span>
+      </div>
+      <div id="seek" class="slider player__seek" role="slider" tabindex="0" aria-label="Seek"
+           aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" data-write>
+        <span class="slider__groove"></span><span class="slider__buffered"></span>
+        <span class="slider__fill"></span><span class="slider__thumb"></span>
+      </div>
+      <div class="player__transport">
+        <button id="p-shuffle" class="icon-btn icon-btn--toggle" type="button" aria-label="Shuffle" aria-pressed="false" data-write>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-shuffle"/></svg>
+        </button>
+        <button id="p-prev" class="icon-btn icon-btn--transport" type="button" aria-label="Previous" data-write>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-skip-back"/></svg>
+        </button>
+        <button id="p-play" class="icon-btn icon-btn--play" type="button" aria-label="Play" data-write>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-play"/></svg>
+          <span class="spinner player__ring" aria-hidden="true" hidden></span>
+        </button>
+        <button id="p-next" class="icon-btn icon-btn--transport" type="button" aria-label="Next" data-write>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-skip-forward"/></svg>
+        </button>
+        <button id="p-repeat" class="icon-btn icon-btn--toggle" type="button" aria-label="Repeat off" data-mode="off" data-write>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-repeat"/></svg>
+        </button>
+      </div>
+      <div class="player__volume">
+        <button id="p-mute" class="icon-btn" type="button" aria-label="Mute" data-write>
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-volume-2"/></svg>
+        </button>
+        <div id="volume" class="slider player__volume-slider" role="slider" tabindex="0" aria-label="Volume"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-write>
+          <span class="slider__groove"></span><span class="slider__fill"></span><span class="slider__thumb"></span>
+        </div>
+        <span class="player__volume-level num" aria-hidden="true">0%</span>
+      </div>
+      <div class="player__secondary">
+        <div class="player__sec">
+          <button id="p-stop" class="icon-btn" type="button" aria-label="Stop" data-write>
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-square"/></svg>
+          </button>
+          <span class="caption" aria-hidden="true">Stop</span>
+        </div>
+        <div class="player__sec">
+          <button id="p-subtitles" class="icon-btn player__track" type="button" aria-label="Subtitles" aria-haspopup="dialog">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-captions"/></svg>
+            <span class="dot dot--accent player__changed" aria-hidden="true" hidden></span>
+          </button>
+          <span class="caption" aria-hidden="true">Subtitles</span>
+        </div>
+        <div class="player__sec">
+          <button id="p-audio" class="icon-btn player__track" type="button" aria-label="Audio" aria-haspopup="dialog">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-languages"/></svg>
+            <span class="dot dot--accent player__changed" aria-hidden="true" hidden></span>
+          </button>
+          <span class="caption" aria-hidden="true">Audio</span>
+        </div>
+        <button id="p-queue" class="icon-btn player__queue" type="button" aria-label="Queue">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-list-music"/></svg>
+        </button>
+      </div>
+    </section>
+    <!-- Seek preview (seek-preview-m8.2.md 5): at shell level so the sheet never clips it -->
+    <div id="seek-preview" class="seek-preview mat-popover" aria-hidden="true" hidden>
+      <div class="seek-preview__frame"></div><span class="seek-preview__time num"></span>
+    </div>
+  </div>
+
+  <!-- Device sheet (5.2), below lg; at lg the same panel is the #/devices view -->
+  <dialog id="device-sheet" class="sheet mat-sheet" aria-labelledby="device-sheet-title">
+    <div class="sheet__inner">
+      <div class="sheet__head">
+        <h2 id="device-sheet-title">Devices</h2>
+        <button id="device-sheet-close" class="icon-btn icon-btn--ghost" type="button" aria-label="Close">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-x"/></svg>
+        </button>
+      </div>
+      <div id="device-sheet-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Keyboard shortcuts (8.1): "?" or More > Keyboard shortcuts -->
+  <dialog id="keys-sheet" class="sheet mat-sheet keys-sheet" aria-labelledby="keys-sheet-title">
+    <div class="sheet__inner">
+      <div class="sheet__head">
+        <h2 id="keys-sheet-title" tabindex="-1">Keyboard shortcuts</h2>
+        <button id="keys-sheet-close" class="icon-btn icon-btn--ghost" type="button" aria-label="Close">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-x"/></svg>
+        </button>
+      </div>
+      <table class="keys-table">
+        <tbody>
+          <tr><th scope="row"><kbd>Space</kbd> <kbd>K</kbd></th><td>Play or pause</td></tr>
+          <tr><th scope="row"><kbd>Left</kbd> <kbd>Right</kbd></th><td>Seek 10&nbsp;s back or forward (with Shift: 60&nbsp;s)</td></tr>
+          <tr><th scope="row"><kbd>Up</kbd> <kbd>Down</kbd></th><td>Volume 5&nbsp;% up or down; in a list: the row above or below</td></tr>
+          <tr><th scope="row"><kbd>M</kbd></th><td>Mute</td></tr>
+          <tr><th scope="row"><kbd>N</kbd> <kbd>P</kbd></th><td>Next or previous</td></tr>
+          <tr><th scope="row"><kbd>X</kbd></th><td>Stop</td></tr>
+          <tr><th scope="row"><kbd>Enter</kbd></th><td>Play the focused row</td></tr>
+          <tr><th scope="row"><kbd>Alt</kbd>+<kbd>Up</kbd> <kbd>Alt</kbd>+<kbd>Down</kbd></th><td>Move the focused row</td></tr>
+          <tr><th scope="row"><kbd>Delete</kbd></th><td>Remove the focused or selected rows</td></tr>
+          <tr><th scope="row"><kbd>/</kbd></th><td>Search</td></tr>
+          <tr><th scope="row"><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></th><td>Playlist, Queue or Library</td></tr>
+          <tr><th scope="row"><kbd>D</kbd></th><td>Devices</td></tr>
+          <tr><th scope="row"><kbd>?</kbd></th><td>This list</td></tr>
+          <tr><th scope="row"><kbd>Esc</kbd></th><td>Close the top layer, clear the search</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </dialog>
+
+  <!-- Computer shutdown countdown (5.13, M11.21) -->
+  <dialog id="power-countdown-dialog" class="mat-sheet power-modal" role="alertdialog"
+          aria-labelledby="power-countdown-title" aria-describedby="power-countdown-body">
+    <div class="power-modal__inner">
+      <div class="power-modal__icon-ring" aria-hidden="true">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>
+      </div>
+      <h2 id="power-countdown-title" class="power-modal__title">Shutting down computer</h2>
+      <p id="power-countdown-num" class="power-modal__num num" aria-hidden="true">30 s</p>
+      <p id="power-countdown-body" class="power-modal__body">The current file finished. Playback has stopped.</p>
+      <div id="power-countdown-bar" class="power-progress" role="progressbar" aria-label="Shutting down computer"
+           aria-valuemin="0" aria-valuemax="30" aria-valuenow="30">
+        <span class="power-progress__fill"></span>
+      </div>
+      <button id="power-countdown-cancel" class="btn btn--primary btn--block power-modal__cancel" type="button" data-write>
+        Cancel shutdown
+      </button>
+    </div>
+  </dialog>
+
+  <!-- Immediate shutdown confirmation (5.13, M11.21) -->
+  <dialog id="power-confirm-dialog" class="mat-sheet power-modal power-modal--left" role="alertdialog"
+          aria-labelledby="power-confirm-title" aria-describedby="power-confirm-body">
+    <div class="power-modal__inner">
+      <div class="power-confirm__head">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>
+        <h2 id="power-confirm-title" class="power-modal__title">Shut down computer?</h2>
+      </div>
+      <p id="power-confirm-body" class="power-modal__body">Playback will stop and this computer will turn off right away. Any unsaved work in other apps may be lost.</p>
+      <div class="power-confirm__actions">
+        <button id="power-confirm-cancel" class="btn" type="button">Cancel</button>
+        <button id="power-confirm-ok" class="btn btn--danger" type="button" data-write>Shut down now</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="power-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="toasts" class="toasts"></div>
+</body>
+</html>

@@ -1,0 +1,55 @@
+#!/bin/sh
+# Build dist/ChromecastPlaylist-<version>-x86_64.AppImage (M9.4.1). Run from anywhere:
+#   packaging/appimage/build-appimage.sh
+# Needs: uv, curl, sha256sum, network. ffmpeg is NOT bundled; the AppImage runs the host ffmpeg
+# (docs/decisions.md, packaging/docs/linux.md).
+#
+# Steps: build the wheel; unpack a relocatable CPython AppImage (python-appimage project,
+# manylinux_2_28, the glibc floor of the PySide6 wheels); pip-install the wheel into it; add the
+# desktop file, icon and metainfo; pack with appimagetool. Downloads are pinned by sha256.
+set -eu
+
+PY_VERSION=3.12
+PY_URL=https://github.com/niess/python-appimage/releases/download/python3.12/python3.12.15-cp312-cp312-manylinux_2_28_x86_64.AppImage
+PY_SHA256=929ce69b45955bfc74af81fd65a65c3ad240593c99b3574466a94ebf0f987ebf
+TOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+TOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+work=${WORK_DIR:-$root/build/appimage}
+dist="$root/dist"
+rm -rf "$work"
+mkdir -p "$work" "$dist"
+
+fetch() {  # url sha256 dest
+    [ -f "$3" ] || curl -fsSL -o "$3" "$1"
+    echo "$2  $3" | sha256sum -c --quiet -
+    chmod +x "$3"
+}
+cache=${CACHE_DIR:-$root/build/appimage-cache}
+mkdir -p "$cache"
+fetch "$PY_URL" "$PY_SHA256" "$cache/python.AppImage"
+fetch "$TOOL_URL" "$TOOL_SHA256" "$cache/appimagetool.AppImage"
+
+version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$root/src/chromecastplaylist/__init__.py")
+(cd "$root" && uv build --wheel --out-dir "$work/wheel")
+
+# Unpack the Python AppImage (no FUSE needed) and install the app into its interpreter.
+(cd "$work" && "$cache/python.AppImage" --appimage-extract >/dev/null)
+appdir="$work/squashfs-root"
+python="$appdir/opt/python$PY_VERSION/bin/python$PY_VERSION"
+"$python" -s -m pip install --no-cache-dir --no-warn-script-location "$work"/wheel/*.whl
+
+# Replace the Python AppImage's own metadata with ours.
+rm -f "$appdir"/*.desktop "$appdir"/*.png "$appdir"/*.svg "$appdir/.DirIcon" "$appdir/AppRun"
+rm -rf "$appdir/usr/share/metainfo" "$appdir/usr/share/applications" "$appdir/usr/share/icons"
+"$root/packaging/linux/install-data.sh" "$appdir/usr"
+# TryExec would hide the entry once integrated: the command is not on the host PATH.
+grep -v '^TryExec=' "$root/data/linux/chromecastplaylist.desktop" > "$appdir/chromecastplaylist.desktop"
+cp "$root/src/chromecastplaylist/ui/theme/app-icon/app-256.png" "$appdir/chromecastplaylist.png"
+ln -s chromecastplaylist.png "$appdir/.DirIcon"
+install -m755 "$root/packaging/appimage/AppRun" "$appdir/AppRun"
+
+out="$dist/ChromecastPlaylist-$version-x86_64.AppImage"
+ARCH=x86_64 "$cache/appimagetool.AppImage" --appimage-extract-and-run --no-appstream "$appdir" "$out"
+echo "built $out"

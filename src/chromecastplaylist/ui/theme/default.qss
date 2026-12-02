@@ -1,0 +1,279 @@
+/* Default desktop visual theme (spec 7.5, restored pre-M11.23 flat surfaces). */
+QDialog, QMessageBox, QInputDialog { background: $bg; }
+QDialog#ConfirmShutdownDialog { background: $surface; }
+QToolTip {
+    background: $surface_raised;
+    color: $text;
+    border: 1px solid $border_strong;
+    border-radius: ${r_sm}px;
+    padding: 4px 8px;
+    font-size: ${caption_px}px;
+}
+
+/* Sidebar divider (Sidebar.paintEvent paints the flat surface-sunk fill and 24 px border-subtle rim) */
+QFrame#SidebarDivider { background: $border_subtle; max-height: 1px; min-height: 1px; border: none; }
+
+/* Shutdown-unavailable menu hint pill (shared M11.23 layout, flat Default surface) */
+QFrame[menuHintBox="true"],
+QFrame[menuHintBox="true"]:disabled {
+    background: $surface;
+    border: 1px solid $warn;
+    border-radius: ${menu_item_r}px;
+}
+
+/* Cards (device pill, Continue card, Library/Devices cards, selection toolbar) */
+QFrame[card="true"] {
+    background: $surface;
+    border: 1px solid $border_subtle;
+    border-radius: ${r_lg}px;
+}
+QFrame[card="true"]:hover { border: 1px solid $border_strong; }
+QFrame[card="true"]:focus { border: 1px solid $accent_border; }
+QFrame[aboutCard="true"] {
+    background: $surface;
+    border: 1px solid $border_subtle;
+    border-radius: ${r_lg}px;
+}
+
+/* Player bar and expanded Now Playing panel */
+QFrame#PlayerBar {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $surface_player, stop:1 $surface_player_end);
+    border: 1px solid $border_subtle;
+    border-radius: ${r_xl}px;
+}
+QFrame#NowPlayingPanel {
+    background: $surface_player;
+    border: 1px solid $border_subtle;
+    border-radius: ${r_xl}px;
+}
+
+/* Banners, callouts, toast and player popups */
+QFrame[banner] {
+    background: $surface;
+    border: 1px solid $border_subtle;
+    border-radius: ${r_md}px;
+}
+QFrame[banner="warn"] { border-left: 4px solid $warn; }
+QFrame[banner="danger"] { border-left: 4px solid $danger; }
+QFrame[banner="info"] { border-left: 4px solid $accent_border; }
+QFrame[callout="info"] {
+    background: $surface;
+    border: 1px solid $border_subtle;
+    border-left: 4px solid $accent_border;
+    border-radius: ${r_md}px;
+}
+QFrame#Toast {
+    background: $surface_raised;
+    border: 1px solid $border_strong;
+    border-radius: ${r_md}px;
+}
+QFrame#VolumePopup {
+    background: $surface_raised;
+    border: 1px solid $border_strong;
+    border-radius: ${r_md}px;
+}
+QFrame#SeekPreview {
+    background: $surface_raised;
+    border: 1px solid $border_strong;
+    border-radius: ${r_md}px;
+}
+
+/* Buttons */
+QPushButton {
+    background: $surface_raised;
+    color: $text;
+    border: 1px solid $border_subtle;
+    border-radius: ${r_md}px;
+    min-height: 32px;
+    padding: 0 14px;
+}
+QPushButton:hover { background: $surface_hover; }
+QPushButton:pressed { background: $surface_pressed; }
+QPushButton:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $border_subtle;
+}
+QPushButton:focus { border: 1px solid $accent_border; }
+
+QPushButton[variant="primary"] {
+    background: $accent_tint;
+    border: 1px solid $accent_border;
+    border-radius: 20px;
+    min-height: 40px;
+    max-height: 40px;
+    padding: 0 16px;
+    font-weight: 500;
+}
+QPushButton[variant="primary"]:hover { background: $accent_tint_strong; }
+QPushButton[variant="primary"]:pressed { background: $accent_tint; }
+QPushButton[variant="primary"]:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $border_subtle;
+}
+QPushButton[variant="primary"]:focus { border: 1px solid $accent_border; }
+
+QPushButton[variant="accent"] {
+    background: $accent;
+    color: $accent_contrast;
+    border: 1px solid $accent_border;
+    font-weight: 600;
+}
+QPushButton[variant="accent"]:hover { background: $accent; border: 1px solid $text; }
+QPushButton[variant="accent"]:pressed { background: $accent_border; }
+QPushButton[variant="accent"]:disabled {
+    background: $surface;
+    color: $text_disabled;
+    border: 1px solid $border_subtle;
+}
+QPushButton[variant="accent"]:focus { border: 1px solid $text; }
+
+QPushButton[variant="danger"] {
+    color: $danger;
+    border: 1px solid $danger;
+    font-weight: 600;
+}
+QPushButton[variant="danger"]:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $border_subtle;
+}
+QPushButton[variant="danger"]:focus { border: 1px solid $accent_border; }
+
+QPushButton[variant="link"] {
+    background: transparent;
+    border: none;
+    color: $accent_text;
+    padding: 0;
+    min-height: 0;
+    text-decoration: underline;
+}
+QPushButton[variant="link"]:hover,
+QPushButton[variant="link"]:pressed { background: transparent; border: none; }
+QPushButton[variant="link"]:disabled { color: $text_disabled; background: transparent; border: none; }
+QPushButton[variant="link"]:focus { border: 1px solid $accent_border; }
+
+QPushButton[compact="true"] { padding: 0 8px; }
+/* a picked choice in a row of buttons (text and edge colour, spec 5.8) */
+QPushButton[choice="true"]:checked { background: $accent_tint; border: 1px solid $accent_border; }
+QPushButton[choice="true"]:checked:hover { background: $accent_tint_strong; }
+QPushButton[choice="true"]:checked:focus { border: 1px solid $accent_border; }
+QPushButton[choice="true"]:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $border_subtle;
+}
+
+/* Sidebar nav buttons (after QPushButton so base button fill/border never leak) */
+QFrame#Sidebar QPushButton[nav="true"] {
+    background: transparent;
+    color: $text_secondary;
+    border: 1px solid transparent;
+    border-radius: ${r_md}px;
+    min-height: ${nav_h}px;
+    max-height: ${nav_h}px;
+    padding: 0 12px;
+    text-align: left;
+    font-size: ${body_px}px;
+    font-weight: 500;
+}
+QFrame#Sidebar QPushButton[nav="true"]:hover { background: $surface_hover; border: 1px solid transparent; }
+QFrame#Sidebar QPushButton[nav="true"]:pressed { background: $surface_pressed; border: 1px solid transparent; }
+QFrame#Sidebar QPushButton[nav="true"]:checked {
+    color: $text;
+    border: 1px solid $accent_border;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 $accent_tint_strong, stop:1 $accent_tint);
+}
+QFrame#Sidebar QPushButton[nav="true"]:focus { border: 1px solid $accent_border; }
+
+/* Action, square toolbar, and round transport/header tool buttons */
+QToolButton[actionButton="true"] {
+    background: $surface_raised;
+    color: $text;
+    border: 1px solid $border_subtle;
+    border-radius: ${r_md}px;
+    padding: 2px 10px;
+}
+QToolButton[actionButton="true"]:hover { background: $surface_hover; }
+QToolButton[actionButton="true"]:pressed { background: $surface_pressed; }
+QToolButton[actionButton="true"]:focus { border: 1px solid $accent_border; }
+
+QToolButton[square="true"] {
+    background: $surface_raised;
+    border: 1px solid $border_subtle;
+    min-width: 40px;
+    max-width: 40px;
+    min-height: 40px;
+    max-height: 40px;
+}
+QToolButton[square="true"]:hover { background: $surface_hover; }
+QToolButton[square="true"]:pressed { background: $surface_pressed; }
+QToolButton[square="true"]:checked { background: $accent_tint; border: 1px solid $accent_border; }
+QToolButton[square="true"]:disabled { background: $surface; border: 1px solid $border_subtle; }
+QToolButton[square="true"]:focus { border: 1px solid $accent_border; }
+
+$round_rules
+QToolButton[round]:hover { background: $surface_hover; }
+QToolButton[round]:pressed { background: $surface_pressed; }
+QToolButton[round]:checked { background: $accent_tint; border: 1px solid $accent_border; }
+QToolButton[round]:disabled { color: $text_disabled; background: $surface; border: 1px solid $border_subtle; }
+QToolButton[round]:focus { border: 1px solid $accent_border; }
+
+QToolButton[round][primary="true"] { background: $accent; border: 1px solid $accent_border; }
+QToolButton[round][primary="true"]:hover { background: $accent; border: 1px solid $text; }
+QToolButton[round][primary="true"]:pressed { background: $accent_border; }
+QToolButton[round][primary="true"]:disabled { background: $surface_raised; border: 1px solid $border_subtle; }
+QToolButton[round][primary="true"]:focus { border: 1px solid $text; }
+
+/* ComboBox dropdown popup surface (shared M11.23 geometry, flat Default fill) */
+QComboBox QAbstractItemView {
+    background: $surface_raised;
+    color: $text;
+    border: 1px solid $border_strong;
+    border-radius: ${combo_popup_r}px;
+    padding: ${combo_popup_pad}px;
+    selection-background-color: $accent_tint;
+    selection-color: $text;
+    outline: none;
+}
+
+/* Tabs */
+QTabBar::tab {
+    background: transparent;
+    color: $text_secondary;
+    border: 1px solid transparent;
+    border-radius: ${r_md}px;
+    padding: 6px 14px;
+    margin-right: 4px;
+    min-height: 24px;
+}
+QTabBar::tab:hover { background: $surface_hover; }
+QTabBar::tab:selected { color: $text; background: $accent_tint; border: 1px solid $accent_border; }
+QTabBar::tab:focus { border: 1px solid $accent_border; }
+
+/* Menus (shared M11.23 geometry, flat Default surface) */
+QMenu {
+    background: $surface_raised;
+    color: $text;
+    border: 1px solid $border_strong;
+    border-radius: ${r_md}px;
+    padding: ${menu_pad}px;
+}
+QMenu::separator { height: 1px; background: $border_subtle; margin: 5px 10px; }
+
+/* Settings group panels */
+QGroupBox {
+    background: transparent;
+    border: 1px solid $border_subtle;
+    border-radius: ${r_lg}px;
+    margin-top: 20px;
+    padding: 12px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 12px;
+    color: $text_secondary;
+}

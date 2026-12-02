@@ -1,0 +1,222 @@
+/* Shared base style sheet template: dollar placeholders are filled by qss.build_qss (spec 7, 11.1). */
+* { outline: none; }
+QWidget { color: $text; font-size: ${body_px}px; }
+QMainWindow { background: $bg; }
+QWidget#Content, QWidget#GlassBackdrop, QWidget#GlassViewport,
+QStackedWidget#MainStack, QScrollArea#ViewPane, QScrollArea#PanelBody {
+    background: transparent;
+}
+
+/* Sidebar (Sidebar.paintEvent draws the fill and continuous 24 px rounded lower-right rim in both themes) */
+QFrame#Sidebar { background: transparent; border: none; }
+
+/* Labels */
+QLabel[role="page-title"] { font-size: ${page_title_px}px; font-weight: 600; }
+QLabel[role="dialog-title"] { font-size: 16px; font-weight: 600; background: transparent; }
+QLabel[role="card-title"] { font-size: ${card_title_px}px; font-weight: 500; }
+QLabel[role="pin"] { font-size: ${pin_px}px; font-weight: 600; }
+QLabel[role="brand"] { font-size: ${brand_px}px; font-weight: 600; }
+QLabel[role="secondary"] { color: $text_secondary; font-size: ${secondary_px}px; }
+QLabel[role="caption"] { color: $text_secondary; font-size: ${caption_px}px; }
+QLabel[role="caption"][menuHeading="true"],
+QLabel[role="caption"][menuHeading="true"]:disabled {
+    color: $text_secondary;
+    font-weight: 600;
+    padding: 4px 10px 2px 10px;
+    background: transparent;
+}
+QLabel[role="caption"][menuHint="true"],
+QLabel[role="caption"][menuHint="true"]:disabled { color: $text; background: transparent; }
+QLabel[role="muted"] { color: $text_muted; font-size: ${secondary_px}px; }
+QLabel[role="accent"] { color: $accent_text; }
+QLabel[role="danger"] { color: $danger; }
+QLabel:disabled { color: $text_disabled; }
+QLabel[role="callout-title"] { font-size: ${body_px}px; font-weight: 500; }
+QLabel[role="callout-body"] { color: $text_secondary; font-size: ${secondary_px}px; }
+QLabel[role="about-title"] { font-size: 24px; font-weight: 600; background: transparent; }
+QLabel[role="about-desc"] { color: $text_secondary; font-size: ${body_px}px; background: transparent; }
+QLabel[role="about-meta"] { color: $text_secondary; font-size: ${secondary_px}px; background: transparent; }
+QLabel[role="about-heading"] { font-size: ${body_px}px; font-weight: 600; background: transparent; }
+QFrame[aboutCard="true"] QLabel { background: transparent; }
+QFrame#Toast QLabel, QFrame[banner] QLabel { background: transparent; }
+QFrame#SeekPreview QLabel { color: $text; background: transparent; }
+QLabel#SeekPreviewFrame { background: $bg; border-radius: ${r_sm}px; }
+
+/* Mode badges (now-playing, dialogs; rows paint their own with the same values). The left
+   padding is 8 + icon 12 + gap 4: ModeBadge paints the icon there. */
+QLabel[badge] { border-radius: 10px; padding: 0 8px 0 24px; min-height: 20px; max-height: 20px;
+    font-size: ${badge_px}px; font-weight: 500; background: $surface_raised; border: 1px solid $border_subtle; }
+QLabel[badge="direct"] { color: $ok; }
+QLabel[badge="remux"] { color: $accent_text; }
+QLabel[badge="audio"], QLabel[badge="transcode"] { color: $warn; }
+
+/* Base tool button rules (before theme-specific action, square and round overrides) */
+QToolButton { background: transparent; color: $text; border: 1px solid transparent; border-radius: ${r_md}px; }
+QToolButton:hover { background: $surface_hover; }
+QToolButton:pressed { background: $surface_pressed; }
+QToolButton:focus { border: 1px solid $accent_border; }
+QToolButton::menu-indicator { image: none; width: 0; }
+
+/* Active visual theme surface and control rules (default.qss or glass.qss) */
+$style_rules
+
+/* Confirmation dialog buttons (shared M11.23 sizing; after QPushButton so padding/radius win) */
+QMessageBox QPushButton {
+    border-radius: 8px;
+    min-width: 64px;
+    min-height: 0;
+    padding: 5px 13px;
+}
+QMessageBox QPushButton[destructive="true"] {
+    color: $danger;
+    border: 1px solid $danger;
+    font-weight: 600;
+}
+QMessageBox QPushButton:focus { border: 1px solid $accent_border; }
+
+/* Header web interface indicator (spec 5.11.3, M11.22): after the round rules so it wins */
+QToolButton[webstate="on"] { background: $accent_tint; border: 1px solid $accent_border; }
+QToolButton[webstate="on"]:hover, QToolButton[webstate="on"]:pressed { background: $accent_tint_strong; }
+QToolButton[webstate="failed"] { background: $surface; border: 1px solid $warn; }
+QToolButton[webstate="failed"]:hover { background: $surface_hover; }
+QToolButton[webstate="failed"]:pressed { background: $surface_pressed; }
+QToolButton[webstate]:focus { border: 1px solid $accent_border; }
+
+/* Inputs */
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: $surface; color: $text;
+    border: 1px solid $border_strong; border-radius: ${r_md}px; min-height: 32px; padding: 0 10px;
+    selection-background-color: $selection; selection-color: $text; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border: 1px solid $accent_border; }
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color: $text_disabled; border-color: $border_subtle; }
+QLineEdit[invalid="true"], QSpinBox[invalid="true"], QDoubleSpinBox[invalid="true"] { border: 2px solid $danger; }
+
+/* Playlist switcher (desktop-ui 5.4, M11.27): a flat title button that opens the playlist menu.
+ * After the theme rules: the id selector beats the themes' QPushButton rules in Default and Glass.
+ * The border stays 1 px in rest, hover, open and focus alike so the text sits 8 px in without
+ * jumping; the meta line below is indented 8 px. */
+QPushButton#PlaylistSwitcher {
+    font-size: ${switcher_title_px}px;
+    font-weight: 600;
+    text-align: left;
+    color: $text;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: ${r_md}px;
+    min-height: 34px;
+    padding: 0 36px 0 8px;
+}
+QPushButton#PlaylistSwitcher:hover { background: $surface_hover; }
+QPushButton#PlaylistSwitcher:pressed,
+QPushButton#PlaylistSwitcher:open,
+QPushButton#PlaylistSwitcher[open="true"] { background: $surface_pressed; }
+QPushButton#PlaylistSwitcher:focus { border: 1px solid $accent_border; }
+QPushButton#PlaylistSwitcher::menu-indicator { image: none; width: 0; }
+/* Inline playlist name editor (desktop-ui 5.4.4, M11.27): 36 px in rest, focus and invalid states
+ * so the meta line below never moves. min-height is the content box, so the 1 px vertical padding
+ * at rest and focus makes up for the 1 px border; the 2 px invalid border takes it back. */
+QLineEdit#PlaylistNameEditor { min-height: 32px; max-height: 32px; padding: 1px 10px; }
+QLineEdit#PlaylistNameEditor[invalid="true"] { padding: 0 9px; }
+/* No stepper arrows: they drew as broken slivers under the QSS border. Up/Down keys and the wheel step. */
+QSpinBox::up-button, QSpinBox::down-button,
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 0px; border: none; }
+QComboBox::drop-down { border: none; width: 24px; }
+QComboBox::down-arrow { image: $combo_arrow; width: 16px; height: 16px; }
+QComboBox::down-arrow:disabled { image: $combo_arrow_disabled; }
+QComboBox QAbstractItemView::item {
+    border-radius: ${combo_item_r}px;
+    padding: 5px 10px;
+    min-height: 20px;
+}
+QComboBox QAbstractItemView::item:hover { background: $surface_hover; }
+QComboBox QAbstractItemView::item:selected { background: $accent_tint; color: $text; }
+QPlainTextEdit[mono="true"], QTextEdit[mono="true"], QLabel[mono="true"] { font-family: monospace; font-size: ${mono_px}px;
+    background: $surface_sunk; border: 1px solid $border_subtle; border-radius: ${r_md}px; padding: 8px; }
+QCheckBox, QRadioButton { spacing: 8px; }
+QCheckBox::indicator, QRadioButton::indicator { width: 18px; height: 18px; border: 1px solid $border_strong;
+    background: $surface; }
+QCheckBox::indicator { border-radius: 4px; }
+QRadioButton::indicator { border-radius: 9px; }
+QCheckBox::indicator:checked, QRadioButton::indicator:checked { background: $accent; border: 1px solid $accent_border; }
+QCheckBox::indicator:checked { image: $check_mark; }
+QCheckBox:focus, QRadioButton:focus { color: $text; text-decoration: underline; }
+/* Toggle switch (spec 5.11.2, M11.22): a check box drawn as a track with a thumb image */
+QCheckBox[switch="true"] { spacing: 10px; }
+QCheckBox[switch="true"]::indicator { width: ${switch_w}px; height: ${switch_h}px; border-radius: ${switch_r}px;
+    border: 1px solid $border_strong; background: $surface_sunk; image: $switch_off; }
+QCheckBox[switch="true"]::indicator:checked { background: $accent; border: 1px solid $accent_border; image: $switch_on; }
+QCheckBox[switch="true"]::indicator:focus { border: 1px solid $accent_border; }
+/* Settings > Network web access card (spec 5.11.2, M11.22); its layout margin is the padding */
+QFrame#WebAccessCard { background: $surface_sunk; border: 1px solid $border_subtle; border-radius: ${r_md}px; }
+/* Settings > About GitHub link button (spec 5.13.5, M11.28): teal-outlined pill in both themes */
+QPushButton#AboutGithubLink {
+    background: $accent_tint;
+    color: $text;
+    border: 1px solid $accent_border;
+    border-radius: ${r_md}px;
+    min-height: 34px;
+    padding: 0 16px;
+    font-weight: 600;
+}
+QPushButton#AboutGithubLink:hover { background: $accent_tint_strong; }
+QPushButton#AboutGithubLink:pressed { background: $accent_tint; }
+QPushButton#AboutGithubLink:focus {
+    border: 2px solid $focus;
+    min-height: 32px;
+    padding: 0 15px;
+}
+
+/* Sliders: seek and volume share the base; SeekSlider paints the buffered range itself */
+QSlider:horizontal { min-height: ${thumb_active}px; }
+QSlider::groove:horizontal { height: ${groove}px; border-radius: ${groove_r}px; background: $track; }
+QSlider::sub-page:horizontal { height: ${groove}px; border-radius: ${groove_r}px; background: $slider_fill; }
+QSlider::add-page:horizontal { height: ${groove}px; border-radius: ${groove_r}px; background: $track; }
+QSlider::handle:horizontal { width: ${thumb_px}px; height: ${thumb_px}px; margin: -${thumb_margin}px 0;
+    border-radius: ${thumb_r}px; background: $thumb; border: 1px solid $thumb_border; }
+QSlider::handle:horizontal:hover, QSlider::handle:horizontal:pressed { border: 2px solid $thumb_border; }
+QSlider::handle:horizontal:focus { border: 1px solid $accent_border; }
+QSlider::sub-page:horizontal:disabled { background: $track; }
+QSlider::handle:horizontal:disabled { background: $text_disabled; border: 1px solid $text_disabled; }
+
+/* Lists, tabs, menus, scroll bars */
+QListView, QTreeView, QTableView { background: transparent; border: none; outline: none;
+    selection-background-color: $accent_tint; selection-color: $text; }
+QListView::item:hover, QTreeView::item:hover { background: $surface_hover; }
+/* Form lists (Settings > Library folders) are inputs: they need a visible boundary */
+QListWidget { background: $surface; border: 1px solid $border_strong; border-radius: ${r_md}px; padding: 4px; }
+QListWidget::item { padding: 4px 6px; border-radius: ${r_sm}px; }
+QListWidget::item:selected { background: $accent_tint; color: $text; }
+QListWidget:focus { border: 1px solid $accent_border; }
+QTreeView::item:selected, QTableView::item:selected { background: $accent_tint; color: $text; }
+QHeaderView::section { background: $surface_sunk; color: $text_secondary; border: none; padding: 4px 8px; }
+QTabWidget#SettingsTabs::pane { border: none; background: transparent; }
+
+/* Shared menu item & icon geometry (M11.23) */
+QMenu::item {
+    padding: ${menu_item_pad_v}px ${menu_item_pad_right}px ${menu_item_pad_v}px ${menu_item_pad_left}px;
+    min-height: 18px;
+    border-radius: ${menu_item_r}px;
+}
+QMenu::item:selected { background: $accent_tint; }
+QMenu::item:disabled { color: $text_disabled; }
+QMenu::item:disabled:selected { background: transparent; }
+QMenu::icon { left: ${menu_icon_left}px; }
+QMenu::icon:checked { background: transparent; border: none; }
+
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: $track; border-radius: 3px; min-height: 32px; }
+QScrollBar::handle:vertical:hover { background: $border_strong; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: $track; border-radius: 3px; min-width: 32px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+QProgressBar { background: $track; border: none; border-radius: 1px; max-height: 2px; }
+QProgressBar::chunk { background: $slider_fill; }
+QProgressBar#PowerCountdownBar { background: $surface_sunk; border: none; border-radius: 2px;
+    min-height: 4px; max-height: 4px; }
+QProgressBar#PowerCountdownBar::chunk { background: $danger; border-radius: 2px; }
+QSplitter::handle { background: transparent; }
+/* Colour swatch (spec 5.8.1); the widget sets its own background colour on top of this */
+QToolButton[swatch="true"] { min-width: ${swatch}px; max-width: ${swatch}px; min-height: ${swatch}px;
+    max-height: ${swatch}px; padding: 0; border: 1px solid $border_strong; border-radius: ${r_sm}px; }
+QToolButton[swatch="true"]:focus { border: 1px solid $accent_border; }
+QToolButton[swatch="true"]:disabled { background: $surface; border: 1px solid $border_subtle; }

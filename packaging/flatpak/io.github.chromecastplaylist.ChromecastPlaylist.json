@@ -1,0 +1,69 @@
+{
+  "id": "io.github.chromecastplaylist.ChromecastPlaylist",
+  "runtime": "org.freedesktop.Platform",
+  "runtime-version": "26.08",
+  "sdk": "org.freedesktop.Sdk",
+  "command": "chromecastplaylist",
+  "rename-desktop-file": "chromecastplaylist.desktop",
+  "rename-icon": "chromecastplaylist",
+  "finish-args": [
+    "--share=network",
+    "--share=ipc",
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--device=dri",
+    "--filesystem=xdg-videos:ro",
+    "--talk-name=org.kde.StatusNotifierWatcher",
+    "--system-talk-name=org.freedesktop.login1",
+    "--own-name=org.mpris.MediaPlayer2.chromecastplaylist",
+    "--own-name=org.mpris.MediaPlayer2.chromecastplaylist.*"
+  ],
+  "modules": [
+    {
+      "name": "krb5",
+      "subdir": "src",
+      "config-opts": [
+        "--disable-static",
+        "--disable-rpath",
+        "--without-ldap",
+        "--without-keyutils",
+        "--without-libedit"
+      ],
+      "cleanup": [
+        "/bin",
+        "/sbin",
+        "/include",
+        "/lib/pkgconfig",
+        "/share/man",
+        "/share/examples",
+        "/share/et",
+        "/var"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://kerberos.org/dist/krb5/1.22/krb5-1.22.3.tar.gz",
+          "sha256": "fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b"
+        }
+      ]
+    },
+    {
+      "name": "chromecastplaylist",
+      "buildsystem": "simple",
+      "build-options": {
+        "build-args": ["--share=network"]
+      },
+      "build-commands": [
+        "pip3 install --no-cache-dir --prefix=${FLATPAK_DEST} .",
+        "packaging/linux/install-data.sh ${FLATPAK_DEST}"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": "../..",
+          "skip": [".git", ".venv", "build", "build-flatpak", ".flatpak-builder", "dist"]
+        }
+      ]
+    }
+  ]
+}

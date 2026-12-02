@@ -1,0 +1,352 @@
+/* Glass desktop visual theme (spec 7.5, M11.23 + M11.24 frosted glass surfaces). */
+QDialog, QMessageBox, QInputDialog, QDialog#ConfirmShutdownDialog {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_overlay_top, stop:1 $glass_overlay_bottom);
+}
+QToolTip {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_overlay_top, stop:1 $glass_overlay_bottom);
+    color: $text;
+    border: 1px solid $glass_overlay_rim;
+    border-top-color: $glass_overlay_top_edge;
+    border-radius: 10px;
+    padding: 5px 10px;
+    font-size: ${caption_px}px;
+}
+
+/* Sidebar divider (Sidebar.paintEvent draws the frosted fill and continuous 24 px rim) */
+QFrame#SidebarDivider { background: $glass_rim_main; max-height: 1px; min-height: 1px; border: none; }
+
+/* Shutdown-unavailable menu hint pill (amber translucent glass callout) */
+QFrame[menuHintBox="true"],
+QFrame[menuHintBox="true"]:disabled {
+    background: $glass_menu_hint_bg;
+    border: 1px solid $glass_menu_hint_border;
+    border-radius: ${menu_item_r}px;
+}
+
+/* Cards (device pill, Continue card, Library/Devices cards, selection toolbar) */
+QFrame[card="true"] {
+    background: $glass_card;
+    border: 1px solid $glass_edge_fine;
+    border-radius: ${r_lg}px;
+}
+QFrame[card="true"]:hover { border: 1px solid $border_strong; }
+QFrame[card="true"]:focus { border: 1px solid $accent_border; }
+QFrame[aboutCard="true"] {
+    background: $glass_settings_group;
+    border: 1px solid $glass_settings_group_rim;
+    border-top-color: $glass_settings_group_top;
+    border-radius: ${r_lg}px;
+}
+
+/* Player bar and expanded Now Playing panel */
+QFrame#PlayerBar {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_player_top, stop:1 $glass_player_bottom);
+    border: 1px solid $glass_rim_main;
+    border-top-color: $glass_highlight_top;
+    border-radius: ${r_player}px;
+}
+QFrame#NowPlayingPanel {
+    background: $glass_now_playing;
+    border: 1px solid $glass_rim_main;
+    border-top-color: $glass_highlight_top;
+    border-radius: ${r_player}px;
+}
+
+/* Banners, callouts, toast and player popups */
+QFrame[banner] {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_overlay_top, stop:1 $glass_overlay_bottom);
+    border: 1px solid $glass_overlay_rim;
+    border-top-color: $glass_overlay_top_edge;
+    border-radius: ${r_lg}px;
+}
+QFrame[banner="warn"] { border-left: 3px solid $warn; }
+QFrame[banner="danger"] { border-left: 3px solid $danger; }
+QFrame[banner="info"] { border-left: 3px solid $accent_border; }
+QFrame[callout="info"] {
+    background: $glass_card;
+    border: 1px solid $glass_edge_fine;
+    border-left: 4px solid $accent_border;
+    border-radius: ${r_md}px;
+}
+QFrame#Toast {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_overlay_top, stop:1 $glass_overlay_bottom);
+    border: 1px solid $glass_overlay_rim;
+    border-top-color: $glass_overlay_top_edge;
+    border-radius: ${r_md}px;
+}
+QFrame#VolumePopup {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_overlay_top, stop:1 $glass_overlay_bottom);
+    border: 1px solid $glass_overlay_rim;
+    border-top-color: $glass_overlay_top_edge;
+    border-radius: ${r_md}px;
+}
+QFrame#SeekPreview {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_overlay_top, stop:1 $glass_overlay_bottom);
+    border: 1px solid $glass_overlay_rim;
+    border-top-color: $glass_overlay_top_edge;
+    border-radius: ${r_md}px;
+}
+
+/* Buttons */
+QPushButton {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_btn_top, stop:1 $glass_btn_bottom);
+    color: $text;
+    border: 1px solid $glass_btn_rim;
+    border-top-color: $glass_btn_top_edge;
+    border-radius: ${r_md}px;
+    min-height: 32px;
+    padding: 0 14px;
+}
+QPushButton:hover { background: $surface_hover; }
+QPushButton:pressed { background: $glass_btn_bottom; }
+QPushButton:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $glass_btn_rim;
+}
+QPushButton:focus { border: 1px solid $accent_border; }
+
+QPushButton[variant="primary"] {
+    background: $accent_tint;
+    border: 1px solid $accent_border;
+    border-radius: 20px;
+    min-height: 40px;
+    max-height: 40px;
+    padding: 0 16px;
+    font-weight: 500;
+}
+QPushButton[variant="primary"]:hover { background: $accent_tint_strong; }
+QPushButton[variant="primary"]:pressed { background: $accent_tint; }
+QPushButton[variant="primary"]:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $glass_btn_rim;
+}
+QPushButton[variant="primary"]:focus { border: 1px solid $accent_border; }
+
+QPushButton[variant="accent"] {
+    background: $accent;
+    color: $accent_contrast;
+    border: 1px solid $accent_border;
+    font-weight: 600;
+}
+QPushButton[variant="accent"]:hover { background: $accent; border: 1px solid $text; }
+QPushButton[variant="accent"]:pressed { background: $accent_border; }
+QPushButton[variant="accent"]:disabled {
+    background: $surface;
+    color: $text_disabled;
+    border: 1px solid $glass_btn_rim;
+}
+QPushButton[variant="accent"]:focus { border: 1px solid $text; }
+
+QPushButton[variant="danger"] {
+    color: $danger;
+    border: 1px solid $danger;
+    font-weight: 600;
+}
+QPushButton[variant="danger"]:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $glass_btn_rim;
+}
+QPushButton[variant="danger"]:focus { border: 1px solid $accent_border; }
+
+QPushButton[variant="link"] {
+    background: transparent;
+    border: none;
+    color: $accent_text;
+    padding: 0;
+    min-height: 0;
+    text-decoration: underline;
+}
+QPushButton[variant="link"]:hover,
+QPushButton[variant="link"]:pressed { background: transparent; border: none; }
+QPushButton[variant="link"]:disabled { color: $text_disabled; background: transparent; border: none; }
+QPushButton[variant="link"]:focus { border: 1px solid $accent_border; }
+
+QPushButton[compact="true"] { padding: 0 8px; }
+/* a picked choice in a row of buttons (text and edge colour, spec 5.8) */
+QPushButton[choice="true"]:checked { background: $accent_tint; border: 1px solid $accent_border; }
+QPushButton[choice="true"]:checked:hover { background: $accent_tint_strong; }
+QPushButton[choice="true"]:checked:focus { border: 1px solid $accent_border; }
+QPushButton[choice="true"]:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $glass_btn_rim;
+}
+
+/* Sidebar nav buttons (after QPushButton so secondary gradient/top-edge never leak) */
+QFrame#Sidebar QPushButton[nav="true"] {
+    background: transparent;
+    color: $text_secondary;
+    border: 1px solid transparent;
+    border-radius: ${r_md}px;
+    min-height: ${nav_h}px;
+    max-height: ${nav_h}px;
+    padding: 0 12px;
+    text-align: left;
+    font-size: ${body_px}px;
+    font-weight: 500;
+}
+QFrame#Sidebar QPushButton[nav="true"]:hover { background: $surface_hover; border: 1px solid transparent; }
+QFrame#Sidebar QPushButton[nav="true"]:pressed { background: $surface_pressed; border: 1px solid transparent; }
+QFrame#Sidebar QPushButton[nav="true"]:checked {
+    color: $text;
+    background: $accent_tint;
+    border: 1px solid $accent_border;
+}
+QFrame#Sidebar QPushButton[nav="true"]:checked:hover { background: $accent_tint_strong; }
+QFrame#Sidebar QPushButton[nav="true"]:focus { border: 1px solid $accent_border; }
+
+/* Action, square toolbar, and round transport/header tool buttons */
+QToolButton[actionButton="true"] {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_btn_top, stop:1 $glass_btn_bottom);
+    color: $text;
+    border: 1px solid $glass_btn_rim;
+    border-top-color: $glass_btn_top_edge;
+    border-radius: ${r_md}px;
+    padding: 2px 10px;
+}
+QToolButton[actionButton="true"]:hover { background: $surface_hover; }
+QToolButton[actionButton="true"]:pressed { background: $glass_btn_bottom; }
+QToolButton[actionButton="true"]:focus { border: 1px solid $accent_border; }
+
+/* Square playlist toolbar buttons (frosted glass icon control) */
+QToolButton[square="true"] {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_icon_btn_top, stop:1 $glass_icon_btn_bottom);
+    border: 1px solid $glass_rim_main;
+    border-top-color: $glass_highlight_top;
+    min-width: 40px;
+    max-width: 40px;
+    min-height: 40px;
+    max-height: 40px;
+}
+QToolButton[square="true"]:enabled:hover { background: $glass_icon_btn_hover; }
+QToolButton[square="true"]:enabled:pressed { background: $glass_icon_btn_pressed; }
+QToolButton[square="true"]:checked { background: $accent_tint; border: 1px solid $accent_border; }
+QToolButton[square="true"]:checked:hover { background: $accent_tint_strong; }
+QToolButton[square="true"]:disabled { background: $surface; border: 1px solid $glass_btn_rim; }
+QToolButton[square="true"]:focus { border: 1px solid $accent_border; }
+
+$round_rules
+QToolButton[round]:hover { background: $surface_hover; }
+QToolButton[round]:pressed { background: $glass_btn_bottom; }
+QToolButton[round]:checked { background: $accent_tint; border: 1px solid $accent_border; }
+QToolButton[round]:checked:hover { background: $accent_tint_strong; }
+QToolButton[round]:disabled { color: $text_disabled; background: $surface; border: 1px solid $glass_btn_rim; }
+QToolButton[round]:focus { border: 1px solid $accent_border; }
+
+/* Player bar frosted round icon controls */
+QFrame#PlayerBar QToolButton[round]:enabled {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_icon_btn_top, stop:1 $glass_icon_btn_bottom);
+    border: 1px solid $glass_rim_main;
+    border-top-color: $glass_highlight_top;
+}
+QFrame#PlayerBar QToolButton[round]:enabled:hover { background: $glass_icon_btn_hover; }
+QFrame#PlayerBar QToolButton[round]:enabled:pressed { background: $glass_icon_btn_pressed; }
+QFrame#PlayerBar QToolButton[round]:checked { background: $accent_tint; border: 1px solid $accent_border; }
+QFrame#PlayerBar QToolButton[round]:checked:hover { background: $accent_tint_strong; }
+QFrame#PlayerBar QToolButton[round]:disabled {
+    color: $text_disabled;
+    background: $surface;
+    border: 1px solid $glass_btn_rim;
+}
+QFrame#PlayerBar QToolButton[round]:focus,
+QFrame#PlayerBar QToolButton[round]:enabled:focus,
+QFrame#PlayerBar QToolButton[round]:checked:focus { border: 1px solid $accent_border; }
+
+/* Main 52 px teal play/pause control */
+QToolButton[round][primary="true"]:enabled,
+QFrame#PlayerBar QToolButton[round][primary="true"]:enabled {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_play_top, stop:1 $glass_play_bottom);
+    border: 1px solid $glass_play_rim;
+    border-top-color: $glass_play_top_edge;
+}
+QToolButton[round][primary="true"]:enabled:hover,
+QFrame#PlayerBar QToolButton[round][primary="true"]:enabled:hover {
+    background: $glass_play_top;
+    border: 1px solid $glass_play_rim;
+}
+QToolButton[round][primary="true"]:enabled:pressed,
+QFrame#PlayerBar QToolButton[round][primary="true"]:enabled:pressed {
+    background: $glass_play_bottom;
+    border: 1px solid $glass_play_rim;
+}
+QToolButton[round][primary="true"]:disabled,
+QFrame#PlayerBar QToolButton[round][primary="true"]:disabled {
+    background: $surface;
+    border: 1px solid $glass_btn_rim;
+}
+QToolButton[round][primary="true"]:focus,
+QToolButton[round][primary="true"]:enabled:focus,
+QFrame#PlayerBar QToolButton[round][primary="true"]:enabled:focus { border: 1px solid $text; }
+
+/* ComboBox dropdown popup surface */
+QComboBox QAbstractItemView {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_overlay_top, stop:1 $glass_overlay_bottom);
+    color: $text;
+    border: 1px solid $glass_overlay_rim;
+    border-top-color: $glass_overlay_top_edge;
+    border-radius: ${combo_popup_r}px;
+    padding: ${combo_popup_pad}px;
+    selection-background-color: $accent_tint;
+    selection-color: $text;
+    outline: none;
+}
+
+/* Tabs */
+QTabBar::tab {
+    background: $glass_settings_tab;
+    color: $text_secondary;
+    border: 1px solid $glass_settings_group_rim;
+    border-top-color: $glass_settings_group_top;
+    border-radius: ${r_md}px;
+    padding: 6px 15px;
+    margin-right: 8px;
+    min-height: 24px;
+}
+QTabBar::tab:hover { background: $surface_hover; }
+QTabBar::tab:selected { color: $text; background: $accent_tint; border: 1px solid $accent_border; }
+QTabBar::tab:focus { border: 1px solid $accent_border; }
+
+/* Menus */
+QMenu {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 $glass_overlay_top, stop:1 $glass_overlay_bottom);
+    color: $text;
+    border: 1px solid $glass_overlay_rim;
+    border-top-color: $glass_overlay_top_edge;
+    border-radius: ${r_lg}px;
+    padding: ${menu_pad}px;
+}
+QMenu::separator { height: 1px; background: $glass_menu_separator; margin: 5px 10px; }
+
+/* Settings group panels */
+QGroupBox {
+    background: $glass_settings_group;
+    border: 1px solid $glass_settings_group_rim;
+    border-top-color: $glass_settings_group_top;
+    border-radius: ${r_lg}px;
+    margin-top: 0;
+    padding: 28px 16px 12px 16px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 16px;
+    top: 10px;
+    color: $text;
+    font-weight: 600;
+}

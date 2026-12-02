@@ -1,0 +1,235 @@
+<!doctype html>
+<!-- Static preview of the web UI base styles (M11.13, docs/design/web-ui.md 2). Not shipped:
+     open it from disk (file://) or run tests/web/preview/capture.py for the screenshot matrix.
+     CSP-clean on purpose (no inline script, no style attributes), like the real pages. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ChromecastPlaylist - style preview</title>
+  <link rel="stylesheet" href="../../../src/chromecastplaylist/web/static/css/tokens.css">
+  <link rel="stylesheet" href="../../../src/chromecastplaylist/web/static/css/base.css">
+  <link rel="stylesheet" href="preview.css">
+</head>
+<body>
+<svg class="pv-sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></symbol>
+  <symbol id="i-package" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 8.7 5 8.7-5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 12h.01M3 18h.01M3 6h.01M8 12h13M8 18h13M8 6h13"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+</svg>
+
+<header class="pv-header mat-bar">
+  <div class="pv-brand">
+    <svg class="icon pv-brand__glyph"><use href="#i-play"/></svg>
+    <div><div class="pv-brand__name">ChromecastPlaylist</div><div class="caption">Remote</div></div>
+  </div>
+  <div class="pv-actions">
+    <button class="icon-btn hide-narrow" aria-label="Search"><svg class="icon"><use href="#i-search"/></svg></button>
+    <button class="icon-btn hide-narrow" aria-label="Add"><svg class="icon"><use href="#i-plus"/></svg></button>
+    <button class="icon-btn" aria-label="More"><svg class="icon"><use href="#i-more"/></svg></button>
+  </div>
+</header>
+
+<main class="pv-main">
+  <!-- ===== Composition: the phone screen of the mock-up, built from base classes ===== -->
+  <section class="pv-app" aria-label="Composition">
+    <button class="card pv-device">
+      <svg class="icon pv-device__icon"><use href="#i-monitor"/></svg>
+      <span class="pv-device__text">
+        <span class="pv-device__name">Living Room TV</span>
+        <span class="text-secondary pv-inline"><span class="dot dot--ok" aria-hidden="true"></span>Chromecast - Connected</span>
+      </span>
+      <svg class="icon"><use href="#i-chevron-down"/></svg>
+    </button>
+
+    <div class="segmented" role="tablist" aria-label="Views">
+      <button class="segmented__item" role="tab" aria-selected="true"><svg class="icon"><use href="#i-list"/></svg>Playlist</button>
+      <button class="segmented__item" role="tab" aria-selected="false"><svg class="icon"><use href="#i-layers"/></svg>Queue</button>
+      <button class="segmented__item" role="tab" aria-selected="false"><svg class="icon"><use href="#i-folder"/></svg>Library</button>
+    </div>
+
+    <div class="pv-title-row">
+      <div class="pv-title"><h1 class="truncate">My Playlist</h1><p class="text-secondary">12 items - 4h 26m</p></div>
+      <div class="pv-actions">
+        <button class="icon-btn icon-btn--square" aria-label="Shuffle" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button>
+        <button class="icon-btn icon-btn--square" aria-label="Repeat all" data-mode="all"><svg class="icon"><use href="#i-repeat"/></svg></button>
+        <button class="icon-btn icon-btn--square" aria-label="Remove"><svg class="icon"><use href="#i-trash"/></svg></button>
+      </div>
+    </div>
+
+    <ul role="list" class="pv-rows row-list">
+      <li class="card card--row row--watched"><svg class="icon row__grip" aria-hidden="true"><use href="#i-grip"/></svg><button class="play-chip" aria-label="Play Big Buck Bunny (1080p), watched"><span class="play-chip__face"><svg class="icon"><use href="#i-play"/></svg></span></button><span class="pv-rowtitle row__title" title="Big Buck Bunny (1080p)">Big Buck Bunny (1080p)</span><svg class="icon watched-check" aria-hidden="true"><use href="#i-check"/></svg><span class="badge badge--direct"><svg class="icon"><use href="#i-zap"/></svg><span class="badge__label">Direct</span></span><span class="pv-dur"><span class="num text-secondary">10:34</span></span><svg class="icon pv-more"><use href="#i-more"/></svg></li>
+      <li class="card card--row"><svg class="icon row__grip" aria-hidden="true"><use href="#i-grip"/></svg><button class="play-chip" aria-label="Play Cosmos Laundromat, last played, stopped at 4:52" title="Last played - stopped at 4:52"><span class="play-chip__face"><svg class="icon"><use href="#i-play"/></svg></span><span class="play-chip__mark" aria-hidden="true"><svg class="icon"><use href="#i-history"/></svg></span></button><span class="pv-rowtitle row__title" title="Cosmos Laundromat">Cosmos Laundromat</span><span class="pv-dur"><span class="num text-secondary">12:10</span></span><svg class="icon pv-more"><use href="#i-more"/></svg><span class="row-progress pv-p40" aria-hidden="true"></span></li>
+      <li class="card card--row row--watched"><svg class="icon row__grip" aria-hidden="true"><use href="#i-grip"/></svg><button class="play-chip" aria-label="Play Sintel, watched"><span class="play-chip__face"><svg class="icon"><use href="#i-play"/></svg></span></button><span class="pv-rowtitle row__title" title="Sintel">Sintel</span><svg class="icon watched-check" aria-hidden="true"><use href="#i-check"/></svg><span class="badge badge--remux"><svg class="icon"><use href="#i-package"/></svg><span class="badge__label">Remux</span></span><span class="pv-dur"><span class="num text-secondary">14:48</span></span><svg class="icon pv-more"><use href="#i-more"/></svg></li>
+      <li class="card card--row card--current"><svg class="icon row__grip" aria-hidden="true"><use href="#i-grip"/></svg><button class="play-chip" data-current aria-label="Pause Tears of Steel"><span class="play-chip__face"><svg class="icon"><use href="#i-pause"/></svg></span></button><span class="pv-rowtitle row__title pv-rowtitle--current" title="Tears of Steel">Tears of Steel</span><button class="badge badge--transcode" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-cpu"/></svg><span class="badge__label">Transcode</span></button><span class="pv-dur"><span class="num pv-accent">12:14</span></span><svg class="icon pv-more"><use href="#i-more"/></svg></li>
+      <li class="card card--row"><svg class="icon row__grip" aria-hidden="true"><use href="#i-grip"/></svg><button class="play-chip" aria-label="Play Elephant's Dream"><span class="play-chip__face"><svg class="icon"><use href="#i-play"/></svg></span></button><span class="pv-rowtitle row__title" title="Elephant's Dream">Elephant's Dream</span><span class="pv-dur"><span class="num text-secondary">10:53</span></span><svg class="icon pv-more"><use href="#i-more"/></svg><span class="row-progress pv-p25" aria-hidden="true"></span></li>
+      <li class="card card--row"><svg class="icon row__grip" aria-hidden="true"><use href="#i-grip"/></svg><button class="play-chip" aria-label="Play Agent 327: Operation Barbershop"><span class="play-chip__face"><svg class="icon"><use href="#i-play"/></svg></span></button><span class="pv-rowtitle row__title" title="Agent 327: Operation Barbershop">Agent 327: Operation Barbershop</span><span class="pv-dur"><span class="num text-secondary">3:51</span></span><svg class="icon pv-more"><use href="#i-more"/></svg></li>
+    </ul>
+  </section>
+
+  <!-- ===== Gallery ===== -->
+  <section class="pv-gallery" aria-label="Components">
+    <article class="card pv-block pv-block--wide">
+      <h2>Materials over worst-case backdrops</h2>
+      <p class="caption">Each panel sits on a solid block larger than its blur radius: white, black, accent. Text roles shown are the ones allowed on that material (web-ui.md 2.3).</p>
+      <div class="pv-worst">
+        <div class="pv-worst__lane pv-worst__lane--white">
+          <div class="mat-bar pv-panel"><b>Bar</b><span>Primary text</span><span class="text-secondary">Secondary 4:21 / 12:14</span><span class="pv-accent">Accent text</span></div>
+          <div class="mat-sheet pv-panel"><b>Sheet</b><span>Primary text</span><span class="text-secondary">Secondary text</span><span class="field__error">Danger text</span></div>
+          <div class="mat-popover pv-panel"><b>Popover</b><span>Primary text</span><span class="text-secondary">Secondary text</span><span class="menu__item--danger">Delete playlist</span></div>
+        </div>
+        <div class="pv-worst__lane pv-worst__lane--black">
+          <div class="mat-bar pv-panel"><b>Bar</b><span>Primary text</span><span class="text-secondary">Secondary 4:21 / 12:14</span><span class="pv-accent">Accent text</span></div>
+          <div class="mat-sheet pv-panel"><b>Sheet</b><span>Primary text</span><span class="text-secondary">Secondary text</span><span class="field__error">Danger text</span></div>
+          <div class="mat-popover pv-panel"><b>Popover</b><span>Primary text</span><span class="text-secondary">Secondary text</span><span class="menu__item--danger">Delete playlist</span></div>
+        </div>
+        <div class="pv-worst__lane pv-worst__lane--accent">
+          <div class="mat-bar pv-panel"><b>Bar</b><span>Primary text</span><span class="text-secondary">Secondary 4:21 / 12:14</span><span class="pv-accent">Accent text</span></div>
+          <div class="mat-sheet pv-panel"><b>Sheet</b><span>Primary text</span><span class="text-secondary">Secondary text</span><span class="field__error">Danger text</span></div>
+          <div class="mat-popover pv-panel"><b>Popover</b><span>Primary text</span><span class="text-secondary">Secondary text</span><span class="menu__item--danger">Delete playlist</span></div>
+        </div>
+      </div>
+    </article>
+
+    <article class="card pv-block">
+      <h2>Buttons</h2>
+      <div class="pv-wrap">
+        <button class="btn btn--primary">Use this device</button>
+        <button class="btn">Disconnect</button>
+        <button class="btn btn--accent">Resume</button>
+        <button class="btn btn--danger">Sign out</button>
+        <button class="btn btn--link">Retry now</button>
+        <button class="btn btn--pill">Pill</button>
+        <button class="btn" disabled>Disabled</button>
+      </div>
+      <button class="btn btn--primary btn--block">Sign in</button>
+    </article>
+
+    <article class="card pv-block">
+      <h2>Icon buttons</h2>
+      <div class="pv-wrap pv-center">
+        <button class="icon-btn" aria-label="Search"><svg class="icon"><use href="#i-search"/></svg></button>
+        <button class="icon-btn icon-btn--square" aria-label="Shuffle" aria-pressed="true"><svg class="icon"><use href="#i-shuffle"/></svg></button>
+        <button class="icon-btn icon-btn--ghost" aria-label="More"><svg class="icon"><use href="#i-more"/></svg></button>
+        <button class="icon-btn" aria-label="Add" disabled><svg class="icon"><use href="#i-plus"/></svg></button>
+      </div>
+      <div class="pv-transport">
+        <button class="icon-btn icon-btn--toggle" aria-label="Shuffle" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button>
+        <button class="icon-btn icon-btn--transport" aria-label="Previous"><svg class="icon icon--lg"><use href="#i-prev"/></svg></button>
+        <button class="icon-btn icon-btn--play" aria-label="Pause"><svg class="icon"><use href="#i-pause"/></svg></button>
+        <button class="icon-btn icon-btn--transport" aria-label="Next"><svg class="icon icon--lg"><use href="#i-next"/></svg></button>
+        <button class="icon-btn icon-btn--toggle" aria-label="Repeat all" data-mode="all"><svg class="icon"><use href="#i-repeat"/></svg></button>
+      </div>
+    </article>
+
+    <article class="card pv-block">
+      <h2>Fields</h2>
+      <label class="field"><span class="field__label">IP address</span><input class="input" inputmode="decimal" placeholder="192.0.2.10"></label>
+      <label class="field"><span class="field__label">PIN</span><input class="input" aria-invalid="true" value="12" aria-describedby="pv-err"><span class="field__error" id="pv-err">That PIN isn't right.</span></label>
+      <label class="field"><span class="field__label">Video quality</span><select class="select"><option>Balanced</option></select></label>
+      <label class="field"><span class="field__label">Disabled</span><input class="input" disabled value="Read only"></label>
+      <label class="pv-switchrow"><span>Resume where I stopped</span><input type="checkbox" role="switch" class="switch" checked></label>
+      <label class="pv-switchrow"><span>Show subtitles</span><input type="checkbox" role="switch" class="switch"></label>
+      <div class="pv-wrap"><label class="pv-inline"><input type="checkbox" checked> Selected</label><label class="pv-inline"><input type="radio" name="r" checked> Radio</label></div>
+    </article>
+
+    <article class="card pv-block">
+      <h2>Sliders</h2>
+      <p class="caption">Seek (buffered), volume, switching, disabled</p>
+      <div class="slider pv-v35" role="slider" aria-label="Seek" aria-valuenow="261" aria-valuemin="0" aria-valuemax="734"><span class="slider__groove"></span><span class="slider__buffered"></span><span class="slider__fill"></span><span class="slider__thumb"></span></div>
+      <div class="slider pv-v60" role="slider" aria-label="Volume" aria-valuenow="60" aria-valuemin="0" aria-valuemax="100"><span class="slider__groove"></span><span class="slider__fill"></span><span class="slider__thumb"></span></div>
+      <div class="slider pv-v35" data-switching role="slider" aria-label="Seek" aria-disabled="true" aria-valuenow="261" aria-valuemin="0" aria-valuemax="734"><span class="slider__groove"></span><span class="slider__fill"></span><span class="slider__thumb"></span></div>
+      <h2>Segmented</h2>
+      <div class="segmented" aria-label="Theme of this remote"><button class="segmented__item" aria-pressed="false">System</button><button class="segmented__item" aria-pressed="true">Light</button><button class="segmented__item" aria-pressed="false">Dark</button></div>
+    </article>
+
+    <article class="card pv-block">
+      <h2>Badges and status</h2>
+      <div class="pv-wrap">
+        <span class="badge badge--direct"><svg class="icon"><use href="#i-zap"/></svg><span class="badge__label">Direct</span></span>
+        <span class="badge badge--remux"><svg class="icon"><use href="#i-package"/></svg><span class="badge__label">Remux</span></span>
+        <span class="badge badge--audio"><svg class="icon"><use href="#i-volume"/></svg><span class="badge__label">Audio</span></span>
+        <span class="badge badge--transcode"><svg class="icon"><use href="#i-cpu"/></svg><span class="badge__label">Transcode</span></span>
+        <span class="chip">A FRE</span><span class="chip">S EN</span>
+      </div>
+      <div class="pv-wrap">
+        <span class="pv-inline"><span class="dot dot--ok"></span>Connected</span>
+        <span class="pv-inline"><span class="dot dot--accent"></span>Connecting...</span>
+        <span class="pv-inline"><span class="dot dot--warn"></span>Reconnecting...</span>
+        <span class="pv-inline"><span class="dot dot--danger"></span>Not reachable</span>
+        <span class="pv-inline"><span class="dot dot--hollow"></span>Searching...</span>
+        <span class="pv-inline"><span class="spinner"></span>Loading...</span>
+      </div>
+    </article>
+
+    <article class="pv-block pv-block--bare">
+      <div class="banner banner--info"><svg class="icon"><use href="#i-info"/></svg><div class="banner__text">Added 3 items to My Playlist</div></div>
+      <div class="banner banner--warn"><svg class="icon"><use href="#i-alert"/></svg><div class="banner__text"><b>Lost connection to Living Room TV.</b> Reconnecting...</div><button class="btn">Disconnect</button></div>
+      <div class="banner banner--danger"><svg class="icon"><use href="#i-alert"/></svg><div class="banner__text"><b>This file can't be played.</b><br><span class="text-secondary">Try another file or check that it still exists.</span><details class="details"><summary>Details</summary><span class="mono">Error code: media_not_found</span></details></div></div>
+    </article>
+
+    <article class="pv-block pv-block--bare pv-floating">
+      <div class="mat-popover menu" role="menu" aria-label="More (header)">
+        <button class="menu__item only-narrow" role="menuitem"><svg class="icon"><use href="#i-search"/></svg>Search</button>
+        <button class="menu__item only-narrow" role="menuitem"><svg class="icon"><use href="#i-plus"/></svg>Add</button>
+        <hr class="separator only-narrow">
+        <button class="menu__item" role="menuitem">Settings</button>
+        <button class="menu__item" role="menuitem">Theme</button>
+      </div>
+      <div class="mat-popover menu" role="menu" aria-label="More">
+        <button class="menu__item" role="menuitem">Play next</button>
+        <button class="menu__item" role="menuitem">Move up</button>
+        <button class="menu__item" role="menuitem" aria-disabled="true">Move to top<span class="caption">Already first</span></button>
+        <hr class="separator">
+        <button class="menu__item menu__item--danger" role="menuitem">Remove</button>
+      </div>
+      <div class="toast" role="status"><svg class="icon"><use href="#i-check"/></svg>Back online</div>
+      <div class="mat-sheet pv-dialog" role="dialog" aria-label="Delete playlist">
+        <h3>Delete playlist Movies?</h3>
+        <p class="text-secondary">The files stay on disk.</p>
+        <div class="pv-wrap pv-end"><button class="btn">Cancel</button><button class="btn btn--primary">Delete</button></div>
+      </div>
+    </article>
+  </section>
+</main>
+
+<section class="pv-player mat-bar" aria-label="Now playing">
+  <button class="pv-handle" aria-label="Player size: Peek"><span class="handle"></span></button>
+  <div class="pv-player__title">Tears of Steel</div>
+  <div class="text-secondary num">4:21 / 12:14</div>
+  <div class="slider pv-v35" role="slider" aria-label="Seek" aria-valuenow="261" aria-valuemin="0" aria-valuemax="734"><span class="slider__groove"></span><span class="slider__buffered"></span><span class="slider__fill"></span><span class="slider__thumb"></span></div>
+  <div class="pv-transport">
+    <button class="icon-btn icon-btn--toggle" aria-label="Shuffle" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button>
+    <button class="icon-btn icon-btn--transport" aria-label="Previous"><svg class="icon icon--lg"><use href="#i-prev"/></svg></button>
+    <button class="icon-btn icon-btn--play" aria-label="Pause"><svg class="icon"><use href="#i-pause"/></svg></button>
+    <button class="icon-btn icon-btn--transport" aria-label="Next"><svg class="icon icon--lg"><use href="#i-next"/></svg></button>
+    <button class="icon-btn icon-btn--toggle" aria-label="Repeat all" data-mode="all"><svg class="icon"><use href="#i-repeat"/></svg></button>
+  </div>
+  <div class="pv-volume">
+    <button class="icon-btn icon-btn--ghost" aria-label="Mute" aria-pressed="false"><svg class="icon"><use href="#i-volume"/></svg></button>
+    <div class="slider pv-v60" role="slider" aria-label="Volume" aria-valuenow="60" aria-valuemin="0" aria-valuemax="100"><span class="slider__groove"></span><span class="slider__fill"></span><span class="slider__thumb"></span></div>
+  </div>
+</section>
+</body>
+</html>

@@ -1,0 +1,126 @@
+[project]
+name = "chromecastplaylist"
+dynamic = ["version"]
+description = "Linux-first desktop player and playlist app that casts local video files to Chromecast devices."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["chromecast", "cast", "playlist", "video", "subtitles", "player"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Video :: Display",
+    "Typing :: Typed",
+]
+dependencies = [
+    "PySide6-Essentials>=6.12,<7",
+    "pychromecast>=14.1,<15",
+    "aiohttp>=3.14,<4",
+    "pysubs2>=1.9",
+    "charset-normalizer>=3.5",
+    "platformdirs",
+    "segno",
+    "dbus-fast>=4.0 ; sys_platform == 'linux'",
+]
+
+[project.optional-dependencies]
+# Windows media keys (SMTC, M9.3). Optional: without it the app runs with media keys off.
+windows = [
+    "winrt-runtime>=3,<5 ; sys_platform == 'win32'",
+    "winrt-Windows.Media>=3 ; sys_platform == 'win32'",
+    "winrt-Windows.Media.Playback>=3 ; sys_platform == 'win32'",
+]
+
+[project.scripts]
+chromecastplaylist = "chromecastplaylist.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio>=1.5",
+    "pytest-qt>=4.5",
+    "pytest-playwright",
+    "pytest-cov",
+    "hypothesis",
+    "ruff",
+    "mypy",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/chromecastplaylist/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chromecastplaylist"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+# Docs/agent files hold code samples; plan_status.py is project tooling outside the package.
+extend-exclude = [".claude", "docs", "scripts/plan_status.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "RUF", "S", "ASYNC", "PTH", "T20"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603", "S607"]
+"src/chromecastplaylist/cli.py" = ["T20"]
+# Dev scripts print to the console and run ffmpeg/ffprobe with argument lists (never a shell).
+# RUF001: the multilingual subtitle fixtures contain full-width punctuation on purpose.
+"scripts/*.py" = ["T20", "S603", "RUF001"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+files = ["src"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+# Not `strict = true`: mypy applies a per-module `strict` to the whole project (defect T-001).
+# These are the flags `--strict` enables; keep them listed explicitly.
+# (warn_redundant_casts is global-only and already set above.)
+module = ["chromecastplaylist.core", "chromecastplaylist.core.*"]
+disallow_any_generics = true
+disallow_subclassing_any = true
+disallow_untyped_calls = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+warn_unused_ignores = true
+warn_return_any = true
+no_implicit_reexport = true
+strict_equality = true
+extra_checks = true
+
+[[tool.mypy.overrides]]
+module = ["pychromecast", "pychromecast.*", "segno", "pysubs2"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-m 'not device' --strict-markers"
+markers = [
+    "device: needs a real Chromecast on the network (never run in CI)",
+    "slow: slow test",
+    "gui: needs a Qt platform (offscreen is fine)",
+    "web: Playwright browser test (run with -m web)",
+]

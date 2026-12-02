@@ -1,0 +1,6 @@
+#!/bin/sh
+# AppImage entry point (M9.4.1): run the app with the bundled CPython, isolated from the host's
+# Python environment (-s: no user site; PYTHONHOME/PYTHONPATH cleared).
+here=$(dirname -- "$(readlink -f -- "$0")")
+unset PYTHONHOME PYTHONPATH
+exec "$here/opt/python3.12/bin/python3.12" -s -m chromecastplaylist "$@"
