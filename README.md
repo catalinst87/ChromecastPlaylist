@@ -4,7 +4,7 @@
 playback from your phone.
 
 [![Version 1.0.5](assets/badges/version.png)](src/chromecastplaylist/__init__.py)
-[![Status: Alpha](assets/badges/status.png)](#how-it-works)
+[![Status: Alpha](assets/badges/status.png)](#project-status)
 [![Python 3.12 or newer](assets/badges/python.png)](#requirements)
 [![Platforms: Linux and Windows (untested)](assets/badges/platform-linux-windows.png)](#flatpak-appimage-and-windows-installer)
 [![MIT license](assets/badges/license.png)](LICENSE)
@@ -14,6 +14,14 @@ playback from your phone.
 ![ChromecastPlaylist in the dark Glass theme, casting Tears of Steel from the Friday Movie Night playlist](assets/screenshots/desktop-glass-dark.png)
 
 *Glass theme in Dark mode* · [See the Default Light theme](assets/screenshots/desktop-default-light.png)
+
+<a name="project-status"></a>
+
+> [!WARNING]
+> **Project status.** This alpha application was built primarily with AI coding agents under human direction and
+> review. It has automated tests and has been tested on a first-generation Chromecast.
+> Security review has been limited to the project’s own testing and review. Use it on a
+> trusted network.
 
 ## Install
 
@@ -137,11 +145,6 @@ determines which playback mode the app uses.
 - **Remux** repackages compatible streams into a container the Chromecast accepts.
 - **Transcode** converts incompatible audio or video as needed with FFmpeg.
 
-> **Project status.** This alpha application was built primarily with AI coding agents under human direction and
-> review. It has automated tests and has been tested on a first-generation Chromecast.
-> Security review has been limited to the project’s own testing and review. Use it on a
-> trusted network.
-
 ## Web interface
 
 Use your phone or another browser on the same network to control playback, switch devices,
@@ -156,6 +159,7 @@ manage playlists, choose audio and subtitle tracks, or browse library folders yo
 
 *The phone remote works over your local network without internet access.*
 
+> [!WARNING]
 > **Network access.** The web interface is off by default and uses plain HTTP when enabled. Use it on a trusted LAN
 > and keep its port private to that network. Anyone with the PIN can control playback and load
 > media from your allow-listed library folders.
