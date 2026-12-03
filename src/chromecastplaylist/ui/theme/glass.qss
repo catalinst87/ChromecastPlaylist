@@ -300,8 +300,7 @@ QToolButton#AccordionTab {
     border: 1px solid $glass_rim_main;
     border-top-color: $glass_highlight_top;
 }
-QToolButton#AccordionTab[side="right"] { border-radius: 16px; }
-QToolButton#AccordionTab[side="bottom"] { border-radius: 12px; }
+QToolButton#AccordionTab[side] { border-radius: 12px; }
 QToolButton#AccordionTab:hover { background: $surface_hover; }
 QToolButton#AccordionTab:pressed { background: $surface_pressed; }
 QToolButton#AccordionTab:focus { border: 2px solid $focus; }

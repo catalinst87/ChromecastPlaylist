@@ -1441,11 +1441,12 @@ class MainWindow(QMainWindow):
             ICON["sm"],
         )
         if horizontal:
-            self.accordion_tab.setFixedSize(32, 48)
+            # the Below pill rotated 90 degrees: same size, radius and gap to the edge
+            self.accordion_tab.setFixedSize(24, 48)
             self._accordion_layout.setDirection(QBoxLayout.Direction.TopToBottom)
-            self._accordion_layout.setContentsMargins(2, 0, 0, 0)
-            self.accordion_tab_holder.setMinimumSize(34, 0)
-            self.accordion_tab_holder.setMaximumSize(34, 16_777_215)
+            self._accordion_layout.setContentsMargins(4, 0, 0, 0)
+            self.accordion_tab_holder.setMinimumSize(28, 0)
+            self.accordion_tab_holder.setMaximumSize(28, 16_777_215)
         else:
             self.accordion_tab.setFixedSize(48, 24)
             self._accordion_layout.setDirection(QBoxLayout.Direction.LeftToRight)

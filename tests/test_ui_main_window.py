@@ -1708,7 +1708,7 @@ def test_beside_window_expansion_clamping_and_restoration(
 @pytest.mark.parametrize(
     ("choice", "side", "tab_size", "holder_dim"),
     [
-        (NowPlayingLayout.BESIDE, "right", (32, 48), (34, None)),
+        (NowPlayingLayout.BESIDE, "right", (24, 48), (28, None)),
         (NowPlayingLayout.BELOW, "bottom", (48, 24), (None, 28)),
     ],
 )

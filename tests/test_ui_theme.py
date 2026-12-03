@@ -170,8 +170,7 @@ def test_default_and_glass_qss_surface_isolation(scheme: str) -> None:
     assert f"QFrame#PanelDivider {{ background: {glass_css(scheme, 'rim-main')};" in glass_qss  # type: ignore[arg-type]
     for qss in (default_qss, glass_qss):
         assert "QToolButton#PanelCollapseButton {" in qss
-        assert 'QToolButton#AccordionTab[side="right"] { border-radius: 16px; }' in qss
-        assert 'QToolButton#AccordionTab[side="bottom"] { border-radius: 12px; }' in qss
+        assert "QToolButton#AccordionTab[side] { border-radius: 12px; }" in qss
     default_tab = re.search(r"QToolButton#AccordionTab \{[^}]*\}", default_qss)
     glass_tab = re.search(r"QToolButton#AccordionTab \{[^}]*\}", glass_qss)
     assert default_tab is not None and glass_tab is not None
