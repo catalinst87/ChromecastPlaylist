@@ -513,8 +513,13 @@ def test_switching_disables_seek_and_shows_stripes(bar: PlayerBar) -> None:
 def test_narrow_moves_volume_into_popup(qtbot: Any, bar: PlayerBar, got: list[Command]) -> None:
     bar.show_state(snap(), UiMemory(), NOW)
     bar.set_narrow(True)
-    assert bar.centre_box.width() == 360
-    assert bar.stop_button.isHidden() and bar.subtitles_button.isHidden()
+    assert bar.centre_box.width() == 300
+    assert bar.left_box.minimumWidth() == 176
+    assert bar.right.spacing() == 6
+    # M11.34: Stop, Subtitles, and Audio remain visible at every width.
+    assert not bar.stop_button.isHidden()
+    assert not bar.subtitles_button.isHidden()
+    assert not bar.audio_button.isHidden()
     assert bar.volume.parentWidget() is bar.volume_popup
     assert bar.volume_button.accessibleName() == "Volume"
     qtbot.mouseClick(bar.volume_button, Qt.MouseButton.LeftButton)
@@ -523,6 +528,7 @@ def test_narrow_moves_volume_into_popup(qtbot: Any, bar: PlayerBar, got: list[Co
     bar.set_narrow(False)
     assert bar.volume.parentWidget() is not bar.volume_popup and bar.volume.isVisible()
     assert not bar.stop_button.isHidden()
+    assert bar.left_box.minimumWidth() == 200
     assert bar.volume_button.accessibleName() == "Mute"
 
 
@@ -556,23 +562,38 @@ def test_panel_shows_title_device_badge(
     assert panel.badge.isVisible() and panel.badge.text() == text
     assert panel.badge.property("badge") == key
     assert panel.badge.toolTip() == player.BADGES[mode][2]
-    assert panel.thumbnail.size().toTuple() == (160, 90)
-    assert panel.thumbnail.pixmap() is not None and not panel.thumbnail.pixmap().isNull()
+    assert panel.why_button.isVisible()
+    assert panel.pipeline_text != ""
 
 
 def test_panel_nothing_playing(panel: NowPlayingView) -> None:
     panel.show_state(snap(PlayerState.IDLE, with_plan=None), UiMemory(), NOW)
+    assert panel.is_empty
     assert panel.title.full_text == "Nothing playing"
+    assert panel.eyebrow.text() == "NOW PLAYING"
+    assert panel.empty_box.isVisible()
+    assert panel.empty_heading.text() == "Nothing playing"
     assert panel.device.text() == "" and not panel.badge.isVisible()
-    assert not panel.stop_button.isEnabled()
 
 
-def test_panel_stop(qtbot: Any, panel: NowPlayingView) -> None:
-    got: list[Command] = []
-    panel.commandRequested.connect(got.append)
-    panel.show_state(snap(), UiMemory(), NOW)
-    qtbot.mouseClick(panel.stop_button, Qt.MouseButton.LeftButton)
-    assert got == [Stop()]
+def test_panel_adjust_and_badge_keyboard_signals(qtbot: Any, panel: NowPlayingView) -> None:
+    from chromecastplaylist.core.events import Track, TrackKind, TrackState
+
+    tracks = TrackState(
+        available=(Track("x:0", TrackKind.SUBTITLE, "srt", language="en", external=True),),
+        subtitle_id="x:0",
+        subtitle_delay_ms=400,
+    )
+    panel.show_state(
+        dataclasses.replace(snap(), tracks=tracks),
+        UiMemory(),
+        NOW,
+    )
+    with qtbot.waitSignal(panel.subtitleDialogRequested, timeout=1000):
+        panel.adjust_button.click()
+    panel.badge.setFocus()
+    with qtbot.waitSignal(panel.whyRequested, timeout=1000):
+        qtbot.keyClick(panel.badge, Qt.Key.Key_Space)
 
 
 # ---- main window: wiring through the bridge --------------------------------------------------
@@ -603,11 +624,46 @@ def test_window_queue_button_selects_queue(qtbot: Any, window: MainWindow) -> No
     assert window.sidebar.current() is View.QUEUE
 
 
-def test_window_narrow_hides_bar_stop(window: MainWindow) -> None:
+def test_window_narrow_keeps_bar_controls_visible_without_overlap(
+    qtbot: Any, window: MainWindow
+) -> None:
+    from PySide6.QtCore import QRect
+
     window.resize(800, 600)
-    assert window.player_bar.narrow and window.player_bar.stop_button.isHidden()
+    qtbot.waitUntil(
+        lambda: window.player_bar.narrow and window.player_bar.centre_box.width() == 300
+    )
+    QApplication.processEvents()
+    pb = window.player_bar
+    for btn in (pb.stop_button, pb.subtitles_button, pb.audio_button):
+        assert btn.isVisible()
+    bar_rect = pb.rect()
+    visible_btns = [
+        w
+        for w in (
+            pb.expand_button,
+            pb.shuffle_button,
+            pb.previous_button,
+            pb.play_button,
+            pb.next_button,
+            pb.repeat_button,
+            pb.stop_button,
+            pb.subtitles_button,
+            pb.audio_button,
+            pb.volume_button,
+            pb.queue_button,
+        )
+        if w.isVisible()
+    ]
+    rects: list[QRect] = []
+    for w in visible_btns:
+        r = QRect(w.mapTo(pb, w.rect().topLeft()), w.size())
+        assert bar_rect.contains(r), (w.accessibleName(), r, bar_rect)
+        assert not any(prev.intersects(r) for prev in rects), (w.accessibleName(), r)
+        rects.append(r)
     window.resize(1100, 700)
-    assert not window.player_bar.narrow and not window.player_bar.stop_button.isHidden()
+    qtbot.waitUntil(lambda: not window.player_bar.narrow)
+    assert pb.stop_button.isVisible()
 
 
 # ---- M6.4.4 polish ---------------------------------------------------------------------------
@@ -762,9 +818,7 @@ def test_clamped_slider_keys_and_extreme_buffered(
 
 
 def test_stacked_panel_keeps_enable_rules_and_dispatch(qtbot: Any, bar: PlayerBar) -> None:
-    """Designer layout change (stack below 480 px, accent toggles) keeps rules and commands."""
-    from PySide6.QtWidgets import QBoxLayout
-
+    """Transport toggles and NowPlayingView responsive single-column fallback below 620 px."""
     from chromecastplaylist.core.commands import SetRepeat, SetShuffle
 
     sent: list[Command] = []
@@ -778,23 +832,26 @@ def test_stacked_panel_keeps_enable_rules_and_dispatch(qtbot: Any, bar: PlayerBa
     bar.repeat_button.click()
     assert [type(c) for c in sent] == [SetShuffle, SetRepeat]
     bar.show_state(snap(selected=None), UiMemory(), NOW)
-    from chromecastplaylist.ui.player import NowPlayingView
+    from chromecastplaylist.ui.player import NowPlayingLayout, NowPlayingView
 
     view = NowPlayingView()
     qtbot.addWidget(view)
+    view.set_layout_mode(NowPlayingLayout.OVERLAY)
     view.show_state(snap(), UiMemory(), NOW)
-    for width, direction in (
-        (300, QBoxLayout.Direction.TopToBottom),
-        (479, QBoxLayout.Direction.TopToBottom),
-        (480, QBoxLayout.Direction.LeftToRight),
-        (700, QBoxLayout.Direction.LeftToRight),
-        (300, QBoxLayout.Direction.TopToBottom),
+    for width, expected_vertical in (
+        (500, True),
+        (619, True),
+        (620, False),
+        (740, False),
+        (500, True),
     ):
         view.resize(width, 400)
         view.show()
         qtbot.waitExposed(view)
-        assert view._row.direction() == direction
-        assert view.stop_button.isEnabled()
+        assert view.is_vertical is expected_vertical
+    view.set_layout_mode(NowPlayingLayout.BESIDE)
+    view.resize(800, 400)
+    assert view.is_vertical is True
 
 
 def test_huge_buffered_and_position_small_duration(bar: PlayerBar) -> None:
@@ -1025,3 +1082,187 @@ def test_hover_to_visible_frame_is_within_200_ms_with_loaded_sheets(
     took = time.perf_counter() - start
     assert bar.seek.preview.isVisible() and bar.seek.preview.frame.isVisible()
     assert took < 0.2
+
+
+# ---- M11.34: Playing File Info metadata formatting & widget edge cases -----------------------
+
+
+def test_inspector_metadata_formatters() -> None:
+    from chromecastplaylist.core.events import (
+        AudioSummary,
+        MediaSummary,
+        Track,
+        TrackKind,
+        TrackState,
+        VideoSummary,
+    )
+    from chromecastplaylist.core.models import COPY, HdrFormat, PlayPlan
+
+    # Video formatters
+    hevc = VideoSummary(
+        "hevc",
+        3840,
+        2160,
+        profile="Main 10",
+        level=153,
+        fps=23.976,
+        bit_depth=10,
+        hdr=HdrFormat.HDR10,
+    )
+    h264 = VideoSummary("h264", 1920, 1080, profile="High", level=41, fps=24.0, interlaced=True)
+    vp9 = VideoSummary("vp9", 1280, 720, level=99, fps=None)
+    assert player.format_video_codec(hevc) == "HEVC (Main 10 · L5.1)"
+    assert player.format_video_codec(h264) == "H.264 (High · L4.1)"
+    assert player.format_video_codec(vp9) == "VP9"
+    assert player.format_video_picture(hevc) == "3840 \u00d7 2160 · 23.98 fps"
+    assert player.format_video_picture(h264) == "1920 \u00d7 1080 · 24 fps"
+    assert player.format_video_picture(vp9) == "1280 \u00d7 720"
+    assert player.format_video_range(hevc) == ("10-bit · HDR10", True)
+    assert player.format_video_range(h264) == ("8-bit · SDR · Interlaced", False)
+    assert player.format_bitrate(14_200_000) == "14.2 Mb/s"
+    assert player.format_bitrate(640_000) == "640 kb/s"
+    assert player.format_bitrate(None) is None and player.format_bitrate(0) is None
+
+    # Audio formatters
+    a1 = AudioSummary("eac3", 6, sample_rate=48000, bit_rate=640_000, language="en")
+    a2 = AudioSummary("aac", 2, sample_rate=44100, language="en", title="Commentary")
+    a3 = AudioSummary("opus", 2, language=None)
+    assert player.format_audio_track(a1) == "English · EAC3 5.1"
+    assert player.format_audio_track(a2) == "English (Commentary) · AAC 2.0"
+    assert player.format_audio_track(a3) == "Opus 2.0"
+    assert player.format_audio_format(a1) == "48 kHz · 640 kb/s"
+    assert player.format_audio_format(a2) == "44.1 kHz"
+    assert player.format_audio_format(a3) is None
+
+    # Track counts & subtitles
+    tracks = TrackState(
+        available=(
+            Track("a:1", TrackKind.AUDIO, "eac3", language="en", channels=6),
+            Track("a:2", TrackKind.AUDIO, "ac3", language="fr", channels=6),
+            Track("x:0", TrackKind.SUBTITLE, "srt", language="en", external=True),
+            Track("s:2", TrackKind.SUBTITLE, "subrip", language="fr"),
+            Track(
+                "s:3", TrackKind.SUBTITLE, "hdmv_pgs_subtitle", language="es", needs_burn_in=True
+            ),
+        ),
+        audio_id="a:2",
+        subtitle_id="x:0",
+    )
+    assert player.format_audio_count(tracks) == "2 of 2"
+    assert player.format_audio_count(TrackState(available=tracks.available[:1])) == ""
+    assert player.format_subtitle_count(tracks) == "3 tracks"
+    assert player.format_subtitle_count(TrackState()) == "None"
+    assert player.format_subtitle_count(TrackState(available=(tracks.available[2],))) == "1 track"
+    assert player.format_subtitle_active(tracks, None) == "English · SRT (External)"
+    assert (
+        player.format_subtitle_active(dataclasses.replace(tracks, subtitle_id="s:2"), None)
+        == "French · SRT (Embedded)"
+    )
+    assert (
+        player.format_subtitle_active(dataclasses.replace(tracks, subtitle_id="s:3"), None)
+        == "Spanish · PGS (Burned in)"
+    )
+    assert (
+        player.format_subtitle_active(dataclasses.replace(tracks, subtitle_id=None), None) == "Off"
+    )
+
+    # File formatters
+    mkv = MediaSummary(
+        "matroska", int(4.82 * 1024**3), duration=7680.0, bit_rate=5_100_000, chapter_count=16
+    )
+    mp4_fs = MediaSummary("mp4", 850 * 1024**2, duration=2535.0, faststart=True, chapter_count=1)
+    mp4_nofs = MediaSummary("mp4", 512 * 1024, faststart=False, chapter_count=0)
+    assert player.format_file_container(mkv) == "MKV · 4.82 GB"
+    assert player.format_file_container(mp4_fs) == "MP4 (faststart) · 850 MB"
+    assert player.format_file_container(mp4_nofs) == "MP4 (no faststart) · 512 KB"
+    assert player.format_file_length(mkv) == "2h 08m · 5.1 Mb/s"
+    assert player.format_file_length(mp4_fs) == "42m 15s"
+    assert player.format_file_length(mp4_nofs) is None
+    assert player.format_chapters(16) == "16 chapters"
+    assert player.format_chapters(1) == "1 chapter"
+    assert player.format_chapters(0) is None
+
+    # Pipeline summary across all modes + fallback
+    media = MediaSummary("matroska", 1024, video=hevc, audio=a1)
+    assert (
+        player.format_pipeline(PlayPlan(PlayMode.DIRECT, "mp4", 0, 1, COPY, COPY), media)
+        == "Direct play · no conversion"
+    )
+    assert (
+        player.format_pipeline(PlayPlan(PlayMode.REMUX, "mp4", 0, 1, COPY, COPY), media)
+        == "MKV \u2192 MP4 · stream copy"
+    )
+    assert (
+        player.format_pipeline(
+            PlayPlan(PlayMode.AUDIO_TRANSCODE, "mp4", 0, 1, COPY, "aac", audio_channels=2), media
+        )
+        == "MKV \u2192 MP4 · EAC3 \u2192 AAC 2.0"
+    )
+    assert player.format_pipeline(
+        PlayPlan(
+            PlayMode.VIDEO_TRANSCODE,
+            "mp4",
+            0,
+            1,
+            "h264",
+            "aac",
+            tone_map=True,
+            deinterlace=True,
+            burn_subtitle_index=3,
+        ),
+        media,
+    ) == (
+        "MKV \u2192 MP4 · HEVC \u2192 H.264 · EAC3 \u2192 AAC"
+        " · tone-mapped · deinterlaced · burned-in subs"
+    )
+    assert (
+        player.format_pipeline(PlayPlan(PlayMode.VIDEO_TRANSCODE, "mp4", 0, 1, "h264", "aac"), None)
+        == "MP4 · H.264 · AAC"
+    )
+
+
+def test_inspector_audio_only_silent_and_layout_modes(qtbot: Any) -> None:
+    from chromecastplaylist.core.events import AudioSummary, MediaSummary, VideoSummary
+    from chromecastplaylist.ui.player import NowPlayingLayout, NowPlayingView
+
+    view = NowPlayingView()
+    qtbot.addWidget(view)
+    view.resize(844, 236)
+    view.show()
+
+    # Audio-only hides VIDEO section cleanly in Beside, Below, and Overlay.
+    audio_only = MediaSummary(
+        container="mp3",
+        size=8 * 1024**2,
+        duration=240.0,
+        audio=AudioSummary("mp3", 2, sample_rate=44100, bit_rate=320_000),
+    )
+    s_audio = dataclasses.replace(snap(), media=audio_only)
+    for mode in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW, NowPlayingLayout.OVERLAY):
+        view.set_layout_mode(mode)
+        view.show_state(s_audio, UiMemory(), NOW)
+        assert not view.video_section.isVisible()
+        assert view.audio_section.isVisible()
+        assert view.file_section.isVisible()
+        # Playing Below omits eyebrow; Beside and Overlay show FILE INFO.
+        assert view.eyebrow.isVisible() is (mode is not NowPlayingLayout.BELOW)
+        if mode is NowPlayingLayout.BESIDE:
+            assert not view._div_audio.isVisible()  # no leading double hairline
+
+    # Silent video hides AUDIO section cleanly.
+    silent = MediaSummary(
+        container="mp4",
+        size=10 * 1024**2,
+        video=VideoSummary("h264", 1920, 1080),
+        audio=None,
+    )
+    view.set_layout_mode(NowPlayingLayout.BESIDE)
+    view.show_state(dataclasses.replace(snap(), media=silent), UiMemory(), NOW)
+    assert view.video_section.isVisible()
+    assert not view.audio_section.isVisible()
+    assert view._div_subs.isVisible()
+
+    # Stop (state=IDLE, media=None) renders empty state even if plan lingers.
+    view.show_state(dataclasses.replace(snap(PlayerState.IDLE), media=None), UiMemory(), NOW)
+    assert view.is_empty and view.empty_box.isVisible()
+    assert view.eyebrow.text() == "NOW PLAYING"

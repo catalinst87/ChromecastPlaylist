@@ -19,6 +19,7 @@ from chromecastplaylist.core.events import (
     DevicesChanged,
     ErrorOccurred,
     Event,
+    MediaChanged,
     PlanChanged,
     PlaylistsChanged,
     PositionChanged,
@@ -50,6 +51,7 @@ _SECTION_SIGNALS: dict[type[Event], str] = {
     SettingsChanged: "settingsChanged",
     ThumbnailsChanged: "thumbnailsChanged",
     PowerChanged: "powerChanged",
+    MediaChanged: "mediaChanged",
 }
 
 
@@ -68,6 +70,7 @@ class CoreBridge(QObject):
     settingsChanged = Signal(object)  # Settings
     thumbnailsChanged = Signal(object)  # ThumbnailInfo | None
     powerChanged = Signal(object)  # PowerState
+    mediaChanged = Signal(object)  # MediaSummary | None
     errorOccurred = Signal(str, object, bool)  # code, item_id (str | None), skipped
 
     _received = Signal(object)  # emitted on the core thread

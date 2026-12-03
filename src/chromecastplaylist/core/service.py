@@ -195,6 +195,8 @@ from chromecastplaylist.core.events import (
     Event,
     EventThrottle,
     ManualDevice,
+    MediaChanged,
+    MediaSummary,
     PlanChanged,
     PlanInfo,
     PlayerState,
@@ -1450,6 +1452,7 @@ class CoreService:
         await self._cancel_subtitle_prefetch()
         await self._cancel_load()
         await self._end_session()
+        self._emit_media(clear=True)
         if self._subtitle_worker is not None:
             await self._subtitle_worker.cancel_other(None)
 
@@ -2107,6 +2110,7 @@ class CoreService:
         else:
             await self._drop_output()
         await self._close_server()
+        self._emit_media(clear=True)
         if self._subtitle_worker is not None:
             await self._subtitle_worker.cancel_other(None)
 
@@ -2254,6 +2258,8 @@ class CoreService:
             return
         self._subtitle_id = track_id
         self._emit_tracks()
+        if self._snapshot.media is not None:
+            self._emit_media()
         # shortcut: a LOAD already in flight (LOADING) keeps the old tracks; the next one has it
         if self._machine.state in _SESSION_STATES:
             await self._reload_at(self._position_now())
@@ -2330,10 +2336,12 @@ class CoreService:
         # a changed plan has no job yet (the reload starts one); an unchanged one keeps its command
         self._emit(PlanChanged(PlanInfo.of(plan) if changed else self._plan_info()))
         self._emit_tracks()
-        if changed and self._media is not None:
-            await self._record_plan(self._media, plan)
         state = self._machine.state
         live = state in _SESSION_STATES or state is PlayerState.LOADING or self._loading()
+        if live or self._snapshot.media is not None:
+            self._emit_media()
+        if changed and self._media is not None:
+            await self._record_plan(self._media, plan)
         if changed and live:  # a stopped item only records the choice (M5.3 note)
             await self._reload_at(position)
 
@@ -2403,6 +2411,7 @@ class CoreService:
             self._choices, self._subtitle_id, self._delay_ms = PlanChoices(), None, 0
             self._emit(PlanChanged(None))
             self._emit(TracksChanged(TrackState()))
+            self._emit_media(clear=True)
             await self._set_thumbnails(None)
             await _quietly(self._end_session())
             if auto and self._skip_failed(exc):
@@ -2483,6 +2492,7 @@ class CoreService:
         self._subtitle_id = subtitle_id
         self._emit(PlanChanged(PlanInfo.of(plan)))
         self._emit_tracks()
+        self._emit_media()
         await self._set_thumbnails(media, plan)
         await self._record_plan(media, plan)
 
@@ -2948,6 +2958,7 @@ class CoreService:
         plan = self._plan_info()
         if plan != self._snapshot.plan:  # the job of this load (a direct plan has none)
             self._emit(PlanChanged(plan))
+        self._emit_media()
         self._emit(PositionChanged(self._progress(request.start_position + at)))
         style = self._sent_style = self._snapshot.settings.subtitle_style  # M5.6.6
         return dataclasses.replace(request, tracks=tracks, active_track_ids=active, style=style)
@@ -3731,3 +3742,13 @@ class CoreService:
                 )
             )
         )
+
+    def _media_summary(self) -> MediaSummary | None:
+        if self._media is None or self._plan is None:
+            return None
+        return MediaSummary.from_media(self._media.info, self._plan, self._snapshot.tracks)
+
+    def _emit_media(self, *, clear: bool = False) -> None:
+        summary = None if clear else self._media_summary()
+        if summary != self._snapshot.media:
+            self._emit(MediaChanged(summary))

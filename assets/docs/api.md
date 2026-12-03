@@ -251,7 +251,7 @@ The content is built from the playlist's stored items (manual order) with the M5
 
 ### 7.7 Settings (`GET` and `PATCH /api/settings`)
 
-`GET` returns `{"settings": Settings, "editable": [...], "version": "1.0.5"}`: the web view of the settings (7.1 filter), the names a web client may change, and the app version (Settings > About; M7.15, M11.28). `PATCH` takes a JSON object with some of the editable fields (values as in `update_settings`).
+`GET` returns `{"settings": Settings, "editable": [...], "version": "1.0.6"}`: the web view of the settings (7.1 filter), the names a web client may change, and the app version (Settings > About; M7.15, M11.28). `PATCH` takes a JSON object with some of the editable fields (values as in `update_settings`).
 
 The **allow-list** (`editable`): `resume_on_play`, `connect_last_device`, `on_quit`, `video_quality`, `subtitles_enabled`, `audio_languages`, `subtitle_languages`, `subtitle_style`. Any other key, known or not, is refused with `403 setting_not_allowed` (`field` = the key) and nothing changes: never `ffmpeg_path` (runs a program), `web_roots` (file access), `temp_dir`, `temp_cap_gib`, `hardware_accel`, the port settings, `web_*`, `web_pin`, `theme` and `ui_style` (the desktop's). The same allow-list applies to `update_settings` frames on the WebSocket (`reply` with `setting_not_allowed`).
 
@@ -300,8 +300,9 @@ Every server frame carries `seq`: an integer, 0 for the first snapshot of the co
 | `settings_changed` | `settings: Settings` | replaces `snapshot.settings` (web filter) |
 | `thumbnails_changed` | `thumbnails: ThumbnailInfo \| null` | replaces `snapshot.thumbnails` (M8.2): on an item change, and when a sprite job starts or ends |
 | `power_changed` | `power: PowerState` | replaces `snapshot.power` (M11.21): host capability, armed toggle, and 1 Hz post-file countdown |
+| `media_changed` | `media: MediaSummary \| null` | replaces `snapshot.media` (M11.34): path-free probed metadata summary of the active item |
 | `error` | `code: string`; `item_id?: string \| null`; `skipped?: boolean`; `detail?: string \| null` | something failed; changes no section. `item_id`: the item it is about; `skipped`: the core went on to the next item; `detail`: a stable token that refines `message` (M9.4.5: `subtitles` or `zscale`, the filter `transcode_filter_missing` lacks; `null` otherwise). Plus `message` |
-| `snapshot` | `state?: PlayerState`; `progress?: Progress`; `devices?: DeviceState`; `volume?: VolumeState`; `queue?: QueueState`; `plan?: PlanInfo \| null`; `tracks?: TrackState`; `settings?: Settings`; `playlists?: PlaylistsState`; `thumbnails?: ThumbnailInfo \| null`; `power?: PowerState` | replaces everything |
+| `snapshot` | `state?: PlayerState`; `progress?: Progress`; `devices?: DeviceState`; `volume?: VolumeState`; `queue?: QueueState`; `plan?: PlanInfo \| null`; `tracks?: TrackState`; `settings?: Settings`; `playlists?: PlaylistsState`; `thumbnails?: ThumbnailInfo \| null`; `power?: PowerState`; `media?: MediaSummary \| null` | replaces everything |
 | `reply` | `req: string \| null`; `ok: boolean`; `error?: Error`; `playlist_id?: string \| null` | web layer only: the answer to one client frame (8.3). `playlist_id`: only in the reply to an accepted `create_playlist` (M7.21.4) |
 
 A section event replaces its whole section (`Snapshot.apply`). The page keeps one store and renders from it.
@@ -468,6 +469,48 @@ Field types: `string`, `integer`, `number` (finite), `boolean`, `X[]` (array), `
 | `playlists` | `PlaylistsState` | |
 | `thumbnails` | `ThumbnailInfo \| null` | seek-preview sprite of the current item; null: nothing loaded (M8.2) |
 | `power` | `PowerState` | host computer shutdown state (M11.21) |
+| `media` | `MediaSummary \| null` | path-free probed metadata summary of the current item; null when nothing is playing/loaded (M11.34) |
+
+### Object: MediaSummary
+
+| Field | Type | Notes |
+|---|---|---|
+| `container` | `string` | canonical container name (e.g. `matroska`, `mp4`, `webm`); never a file path |
+| `size` | `integer` | file size in bytes |
+| `duration` | `number \| null` | seconds; null when unknown |
+| `bit_rate` | `integer \| null` | overall bit rate in bits per second |
+| `faststart` | `boolean \| null` | MP4 only: true when `moov` precedes `mdat`, null otherwise |
+| `chapter_count` | `integer` | number of chapters |
+| `video` | `VideoSummary \| null` | active video stream; null for audio-only |
+| `audio` | `AudioSummary \| null` | active audio stream; null when silent |
+
+### Object: VideoSummary
+
+| Field | Type | Notes |
+|---|---|---|
+| `codec` | `string` | probed codec name (e.g. `h264`, `hevc`) |
+| `width` | `integer` | pixels |
+| `height` | `integer` | pixels |
+| `profile` | `string \| null` | codec profile (e.g. `High`, `Main 10`) |
+| `level` | `integer \| null` | raw ffprobe level integer |
+| `fps` | `number \| null` | frames per second |
+| `bit_depth` | `integer` | bits per sample (1 to 32) |
+| `interlaced` | `boolean` | true when interlaced |
+| `hdr` | `HdrFormat` | dynamic range |
+| `bit_rate` | `integer \| null` | video stream bit rate in bits per second |
+
+### Object: AudioSummary
+
+| Field | Type | Notes |
+|---|---|---|
+| `codec` | `string` | probed codec name (e.g. `eac3`, `aac`) |
+| `channels` | `integer` | channel count |
+| `channel_layout` | `string \| null` | probed channel layout (e.g. `5.1(side)`) |
+| `sample_rate` | `integer \| null` | Hz |
+| `bit_rate` | `integer \| null` | audio stream bit rate in bits per second |
+| `profile` | `string \| null` | codec profile |
+| `language` | `string \| null` | BCP-47 / ISO language tag |
+| `title` | `string \| null` | stream title tag |
 
 ### Object: PowerState
 
@@ -721,3 +764,4 @@ The `error` object of 4 and of `reply` frames: `code: string`, `message: string`
 | `FontStyle` | `NORMAL`, `BOLD`, `ITALIC`, `BOLD_ITALIC` |
 | `EntryKind` | `dir`, `media`, `playlist`, `other` |
 | `ThumbnailStatus` | `pending`, `ready`, `unavailable` |
+| `HdrFormat` | `none`, `hdr10`, `hlg`, `dolby_vision` |

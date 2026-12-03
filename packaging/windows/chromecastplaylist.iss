@@ -1,7 +1,7 @@
 ; Inno Setup 6 script for the Windows installer (M9.2.3). Build it after PyInstaller:
 ;   packaging\windows\build-windows.ps1
 ; or by hand from the repository root:
-;   iscc /DAppVersion=1.0.5 packaging\windows\chromecastplaylist.iss
+;   iscc /DAppVersion=1.0.6 packaging\windows\chromecastplaylist.iss
 ; Input: dist\ChromecastPlaylist\ (the PyInstaller one-folder build).
 ; Output: dist\ChromecastPlaylist-<version>-setup.exe
 

@@ -37,7 +37,16 @@ QLabel[role="about-title"] { font-size: 24px; font-weight: 600; background: tran
 QLabel[role="about-desc"] { color: $text_secondary; font-size: ${body_px}px; background: transparent; }
 QLabel[role="about-meta"] { color: $text_secondary; font-size: ${secondary_px}px; background: transparent; }
 QLabel[role="about-heading"] { font-size: ${body_px}px; font-weight: 600; background: transparent; }
-QFrame[aboutCard="true"] QLabel { background: transparent; }
+QLabel[role="body-strong"] { font-size: ${body_px}px; font-weight: 500; background: transparent; }
+QLabel[role="inspector-eyebrow"] { color: $text_muted; font-size: 11px; font-weight: 600; background: transparent; }
+QLabel[role="inspector-title"] { color: $text; font-size: ${body_px}px; font-weight: 600; background: transparent; }
+QLabel[role="inspector-pipeline"] { color: $text_secondary; font-size: 11px; background: transparent; }
+QLabel[role="inspector-section"] { color: $text_secondary; font-size: 11px; font-weight: 600; background: transparent; }
+QLabel[role="inspector-count"] { color: $text_muted; font-size: 11px; background: transparent; }
+QLabel[role="inspector-key"] { color: $text_muted; font-size: ${caption_px}px; background: transparent; }
+QLabel[role="inspector-value"] { color: $text; font-size: ${caption_px}px; font-weight: 500; background: transparent; }
+QLabel[role="inspector-value-accent"] { color: $accent_text; font-size: ${caption_px}px; font-weight: 500; background: transparent; }
+QFrame[aboutCard="true"] QLabel, QFrame#NowPlayingPanel QLabel { background: transparent; }
 QFrame#Toast QLabel, QFrame[banner] QLabel { background: transparent; }
 QFrame#SeekPreview QLabel { color: $text; background: transparent; }
 QLabel#SeekPreviewFrame { background: $bg; border-radius: ${r_sm}px; }
@@ -49,6 +58,7 @@ QLabel[badge] { border-radius: 10px; padding: 0 8px 0 24px; min-height: 20px; ma
 QLabel[badge="direct"] { color: $ok; }
 QLabel[badge="remux"] { color: $accent_text; }
 QLabel[badge="audio"], QLabel[badge="transcode"] { color: $warn; }
+QLabel[badge]:focus { border: 1px solid $accent_border; }
 
 /* Base tool button rules (before theme-specific action, square and round overrides) */
 QToolButton { background: transparent; color: $text; border: 1px solid transparent; border-radius: ${r_md}px; }
@@ -81,6 +91,19 @@ QToolButton[webstate="failed"] { background: $surface; border: 1px solid $warn; 
 QToolButton[webstate="failed"]:hover { background: $surface_hover; }
 QToolButton[webstate="failed"]:pressed { background: $surface_pressed; }
 QToolButton[webstate]:focus { border: 1px solid $accent_border; }
+
+/* Playing file info panel links and collapse/close button (spec 3.3, 7.5.2, M11.34) */
+QFrame#NowPlayingPanel QPushButton[variant="link"] { font-size: ${caption_px}px; font-weight: 500; }
+QFrame#NowPlayingPanel QPushButton[variant="link"][subtle="true"] { font-weight: 400; }
+QToolButton#PanelCollapseButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 14px;
+}
+QToolButton#PanelCollapseButton[compact="true"] { border-radius: 13px; }
+QToolButton#PanelCollapseButton:hover { background: $surface_hover; }
+QToolButton#PanelCollapseButton:pressed { background: $surface_pressed; }
+QToolButton#PanelCollapseButton:focus { border: 1px solid $accent_border; }
 
 /* Inputs */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: $surface; color: $text;

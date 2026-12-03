@@ -74,6 +74,8 @@ from chromecastplaylist.core.errors import InvalidDataError, LocalAddressError, 
 from chromecastplaylist.core.events import (
     ErrorOccurred,
     Event,
+    MediaChanged,
+    MediaSummary,
     PlanChanged,
     PlayerState,
     PositionChanged,
@@ -5011,3 +5013,111 @@ def test_fast_head_load_error_cancels_inherited_subtitle_worker_job(
         assert not list((tmp_path / "subs").glob(".head-*"))
     finally:
         harness.service.shutdown()
+
+
+# ---- M11.34.2: MediaChanged and Snapshot.media lifecycle ------------------------------------
+
+
+@pytestmark_service
+def test_media_summary_load_audio_switch_stop_disconnect_clear_and_unload(
+    core: Core, tmp_path: Path
+) -> None:
+    path = _hidden_copy(tmp_path, "audio_two_lang.mkv")
+    core.connect()
+    assert core.snap.media is None
+
+    # Load emits MediaChanged with probed video/audio and zero directory/filename leakage
+    core.play(path)
+    loaded = core.snap.media
+    assert loaded is not None
+    assert loaded.container == "matroska"
+    assert loaded.size == path.stat().st_size
+    assert loaded.duration is not None and loaded.duration > 0
+    assert loaded.video is not None and loaded.video.width > 0 and loaded.video.height > 0
+    assert loaded.audio is not None and loaded.audio.language == "eng"
+    assert loaded.audio.codec == "aac"
+    assert any(isinstance(ev, MediaChanged) and ev.media == loaded for ev in core.events)
+    assert HIDDEN not in core.snap.to_json()
+    assert HIDDEN not in MediaChanged(loaded).to_json()
+
+    # Switching audio track updates AudioSummary via MediaChanged
+    core.send(SelectAudio("a:2"))
+    wait(
+        lambda: (
+            core.snap.media is not None
+            and core.snap.media.audio is not None
+            and core.snap.media.audio.language == "fre"
+        )
+    )
+    switched = core.snap.media
+    assert switched is not None and switched.audio is not None
+    assert switched.audio.language == "fre" and switched.audio.codec == "opus"
+    assert switched.audio != loaded.audio
+
+    # Stop clears Snapshot.media to None and emits MediaChanged(None)
+    core.send(Stop())
+    wait(lambda: core.snap.state is PlayerState.IDLE and core.snap.media is None)
+    assert core.service.snapshot().media is None
+    assert any(isinstance(ev, MediaChanged) and ev.media is None for ev in core.events)
+
+    # Playing again restores MediaSummary
+    core.send(Play())
+    wait(lambda: core.snap.state is PlayerState.PLAYING and core.snap.media is not None)
+    assert core.snap.media is not None and core.snap.media.audio is not None
+    assert core.snap.media.audio.language == "fre" and core.snap.media.audio.codec == "opus"
+
+    # Removing the current item stops playback and clears Snapshot.media
+    current_id = core.snap.queue.current_item_id
+    assert current_id is not None
+    core.send(RemoveItems((current_id,)))
+    wait(lambda: core.snap.state is PlayerState.IDLE and core.snap.media is None)
+    assert core.service.snapshot().media is None
+
+    # Disconnecting clears Snapshot.media
+    core.play(path)
+    assert core.snap.media is not None
+    core.send(SelectDevice(None))
+    wait(lambda: core.snap.state is PlayerState.DISCONNECTED and core.snap.media is None)
+    assert core.service.snapshot().media is None
+
+    # Failed open (unload) clears Snapshot.media
+    core.connect()
+    core.play(path)
+    assert core.snap.media is not None
+    broken = tmp_path / "broken.mkv"
+    broken.write_bytes(b"not a media file")
+    core.send(LoadFiles((broken,)))
+    wait(lambda: core.snap.plan is None and core.snap.media is None)
+    assert core.service.snapshot().media is None
+
+
+@pytestmark_service
+def test_media_summary_audio_only_file_has_no_video(core: Core, tmp_path: Path) -> None:
+    audio_file = tmp_path / "tone_only.mp3"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            str(audio_file),
+        ],
+        check=True,
+    )
+    core.connect()
+    core.play(audio_file)
+    summary = core.snap.media
+    assert isinstance(summary, MediaSummary)
+    assert summary.video is None
+    assert summary.audio is not None and summary.audio.codec == "mp3"
+    assert summary.size == audio_file.stat().st_size
+    assert "tone_only" not in MediaChanged(summary).to_json()

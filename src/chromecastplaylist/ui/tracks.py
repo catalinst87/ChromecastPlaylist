@@ -13,7 +13,6 @@ from collections.abc import Callable
 from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
-    QLocale,
     QObject,
     QPoint,
     QPointF,
@@ -77,15 +76,17 @@ from chromecastplaylist.core.subtitle_style import (
     FontStyle,
     SubtitleStyle,
 )
-from chromecastplaylist.core.track_select import language_key
 from chromecastplaylist.ui.derived import SwitchKind
 from chromecastplaylist.ui.icons import set_action_icon
 from chromecastplaylist.ui.player import (
+    CHANNEL_LAYOUTS,
     DELAY_DEBOUNCE_MS,
     DELAY_STEPS,
     MAX_DELAY_S,
+    SUBTITLE_CODECS,
     ModeBadge,
     TrackButton,
+    language_name,
     signed_seconds,
     step_text,
 )
@@ -97,19 +98,8 @@ POSITION_DEBOUNCE_MS = 700  # a position change can reload (spec 5.8.1)
 FIRST_CUSTOM_HEIGHT = 80  # the Height slider's value until the user picks one
 _INSET = 4  # px the preview keeps the text inside its frame
 WHITE, YELLOW, BLACK = "#FFFFFFFF", "#FFFF00FF", "#000000FF"
-_LAYOUTS = {1: "1.0", 2: "2.0", 6: "5.1", 8: "7.1"}
-_SUB_CODECS = {
-    "subrip": "SRT",
-    "srt": "SRT",
-    "ass": "ASS",
-    "ssa": "SSA",
-    "webvtt": "WebVTT",
-    "vtt": "WebVTT",
-    "mov_text": "MOV text",
-    "hdmv_pgs_subtitle": "PGS",
-    "dvd_subtitle": "VobSub",
-    "dvb_subtitle": "DVB",
-}
+_LAYOUTS = CHANNEL_LAYOUTS
+_SUB_CODECS = SUBTITLE_CODECS
 _EDGES = (
     (EdgeType.NONE, "None"),
     (EdgeType.OUTLINE, "Outline"),
@@ -157,15 +147,6 @@ def _tr(text: str) -> str:
 
 
 # ---- pure helpers ----------------------------------------------------------------------------
-
-
-def language_name(code: str | None) -> str:
-    """``en`` / ``eng`` / ``fre`` -> "English" / "French"; unknown or None -> "Unknown language"."""
-    key = language_key(code)
-    language = QLocale.Language.AnyLanguage if key is None else QLocale.codeToLanguage(key)
-    if language in (QLocale.Language.AnyLanguage, QLocale.Language.C):
-        return _tr("Unknown language")
-    return QLocale.languageToString(language)
 
 
 def short_label(track: Track) -> str:

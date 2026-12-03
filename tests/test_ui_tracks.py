@@ -222,17 +222,15 @@ def test_menus_disabled_while_switching_and_with_one_audio(qtbot: Any) -> None:
 def test_window_track_buttons(
     qtbot: Any, core: Core, bridge: CoreBridge, window: MainWindow, sent: list[Command]
 ) -> None:
-    bar, panel = window.player_bar, window.now_playing
+    bar = window.player_bar
     push(qtbot, core, bridge, with_tracks(dataclasses.replace(TRACKS, audio_id="a:2")))
     assert bar.subtitles_button.isEnabled() and bar.audio_button.isEnabled()
     assert bar.audio_button.accessibleName() == "Audio, French 2.0"
     assert bar.audio_button.dot and bar.audio_button.accessibleDescription() == "non-default"
     assert bar.subtitles_button.accessibleName() == "Subtitles, Off"
     assert not bar.subtitles_button.dot
-    assert panel.audio_button.text() == "Audio: French 2.0"
-    assert panel.subtitles_button.text() == "Subtitles: Off"
     assert bar.audio_button.menu() is window.track_menus.audio
-    assert panel.subtitles_button.menu() is window.track_menus.subtitles
+    assert bar.subtitles_button.menu() is window.track_menus.subtitles
     overflow = [a.text() for a in window.overflow_menu.actions()]
     assert overflow[:4] == ["File", "Subtitles", "Audio", "View"]
     qtbot.keyClick(window, Qt.Key.Key_S, Qt.KeyboardModifier.ShiftModifier)
@@ -259,7 +257,7 @@ def test_window_track_buttons_off_while_switching(
     bridge.memory = UiMemory(SwitchKind.AUDIO, item, clock.now, switch_started=True)
     window._render_player()
     assert not window.player_bar.audio_button.isEnabled()
-    assert not window.now_playing.subtitles_button.isEnabled()
+    assert not window.player_bar.subtitles_button.isEnabled()
 
 
 def test_window_opens_dialogs(

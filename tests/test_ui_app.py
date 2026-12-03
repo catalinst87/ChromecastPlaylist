@@ -45,6 +45,8 @@ from chromecastplaylist.core.events import (
     DeviceSummary,
     ErrorOccurred,
     Event,
+    MediaChanged,
+    MediaSummary,
     PlanChanged,
     PlayerState,
     PlaylistsChanged,
@@ -743,8 +745,25 @@ def test_section_event_emits_its_signal_on_the_main_thread(
 
 
 def test_each_signal_name_of_the_spec_exists() -> None:
-    names = {s for _, s, _ in SECTION_CASES} | {"snapshotReplaced", "errorOccurred"}
-    assert all(hasattr(CoreBridge, n) for n in names) and len(names) == 11
+    names = {s for _, s, _ in SECTION_CASES} | {"snapshotReplaced", "errorOccurred", "mediaChanged"}
+    assert all(hasattr(CoreBridge, n) for n in names) and len(names) == 12
+
+
+def test_bridge_media_changed_signal_and_snapshot(
+    qtbot: Any, core: Core, bridge: CoreBridge
+) -> None:
+    summary = MediaSummary("matroska", 1024, duration=120.0, chapter_count=3)
+    threads: list[QThread] = []
+    bridge.mediaChanged.connect(lambda _v: threads.append(QThread.currentThread()))
+    with qtbot.waitSignal(bridge.mediaChanged, timeout=5000) as blocker:
+        core.emit(MediaChanged(summary))
+    assert blocker.args == [summary]
+    assert bridge.snapshot.media == summary
+    with qtbot.waitSignal(bridge.mediaChanged, timeout=5000) as blocker:
+        core.emit(MediaChanged(None))
+    assert blocker.args == [None]
+    assert bridge.snapshot.media is None
+    assert threads == [QApplication.instance().thread()] * 2  # type: ignore[union-attr]
 
 
 def test_snapshot_event_replaces_everything(qtbot: Any, core: Core, bridge: CoreBridge) -> None:

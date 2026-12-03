@@ -124,7 +124,7 @@ Run the following from the repository root. Set `app_image` to the artifact prod
 build and change the sample video path to a file you have.
 
 ```bash
-app_image="./dist/ChromecastPlaylist-1.0.5-x86_64.AppImage"
+app_image="./dist/ChromecastPlaylist-1.0.6-x86_64.AppImage"
 "$app_image" --version
 "$app_image" probe "$HOME/Videos/example.mp4"
 "$app_image"

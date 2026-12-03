@@ -7,6 +7,7 @@ of spec 5.7 and 6 live in one place.
 
 import contextlib
 from dataclasses import dataclass
+from enum import StrEnum
 
 from PySide6.QtCore import (
     QCoreApplication,
@@ -33,6 +34,7 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPixmap,
     QResizeEvent,
+    QShowEvent,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -40,6 +42,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -62,22 +65,26 @@ from chromecastplaylist.core.commands import (
     SetMuted,
     SetRepeat,
     SetShuffle,
-    SetSubtitleDelay,
     SetVolume,
     Stop,
 )
 from chromecastplaylist.core.events import (
+    AudioSummary,
+    MediaSummary,
     PlayerState,
     PlaylistInfo,
     Progress,
     QueueEntry,
     Snapshot,
     ThumbnailInfo,
+    TrackKind,
     TrackState,
+    VideoSummary,
 )
-from chromecastplaylist.core.models import PlayMode
+from chromecastplaylist.core.models import COPY, HdrFormat, PlayMode, PlayPlan
 from chromecastplaylist.core.playlists import RepeatMode
 from chromecastplaylist.core.thumbnails import frame_rect, sheet_path
+from chromecastplaylist.core.track_select import language_key
 from chromecastplaylist.ui import derived
 from chromecastplaylist.ui.derived import DeviceStatus, SwitchKind, UiMemory
 from chromecastplaylist.ui.devices import selected_device
@@ -90,8 +97,62 @@ HOLD_MS = 3000  # a released seek value stays this long unless the device catche
 KEY_DELAY_MS = 250  # keyboard seeks accumulate; one Seek this long after the last key
 VOLUME_MS = 100  # SetVolume at most this often while dragging
 NEAR_S = 5.0  # a progress this close to the released value ends the hold
-CENTRE_WIDTH = {False: 520, True: 360}  # by narrow; wide shrinks to 360 when the bar is short
-STACK_BELOW = 480  # now-playing panel narrower than this stacks the thumbnail on top
+CENTRE_WIDTH = {False: 520, True: 300}  # by narrow; wide shrinks to CENTRE_MIN_WIDE when short
+CENTRE_MIN_WIDE = 360
+LEFT_MIN_WIDTH = {False: 200, True: 176}
+RIGHT_SPACING = {False: SPACING["s2"], True: 6}
+SHORTCUT = "ccShortcut"  # widget property: the key its tooltip names (spec 8)
+PANEL_WIDE_BREAKPOINT = 740  # >= 740 px: 3-col 20 px gap; 620-739: 16 px; < 620: vertical
+PANEL_SINGLE_COL_BELOW = 620
+
+
+class NowPlayingLayout(StrEnum):
+    OVERLAY = "overlay"
+    BESIDE = "beside"
+    BELOW = "below"
+
+
+CHANNEL_LAYOUTS: dict[int, str] = {1: "1.0", 2: "2.0", 6: "5.1", 8: "7.1"}
+SUBTITLE_CODECS: dict[str, str] = {
+    "subrip": "SRT",
+    "srt": "SRT",
+    "ass": "ASS",
+    "ssa": "SSA",
+    "webvtt": "WebVTT",
+    "vtt": "WebVTT",
+    "mov_text": "MOV text",
+    "hdmv_pgs_subtitle": "PGS",
+    "dvd_subtitle": "VobSub",
+    "dvb_subtitle": "DVB",
+}
+_CONTAINER_NAMES: dict[str, str] = {
+    "matroska": "MKV",
+    "mp4": "MP4",
+    "webm": "WebM",
+    "mov": "MOV",
+    "mpegts": "MPEG-TS",
+    "avi": "AVI",
+}
+_VIDEO_CODECS: dict[str, str] = {
+    "h264": "H.264",
+    "hevc": "HEVC",
+    "h265": "HEVC",
+    "vp9": "VP9",
+    "vp8": "VP8",
+    "av1": "AV1",
+    "mpeg4": "MPEG-4",
+    "mpeg2video": "MPEG-2",
+}
+_AUDIO_CODECS: dict[str, str] = {
+    "opus": "Opus",
+    "vorbis": "Vorbis",
+}
+_HDR_LABELS: dict[HdrFormat, str] = {
+    HdrFormat.NONE: "SDR",
+    HdrFormat.HDR10: "HDR10",
+    HdrFormat.HLG: "HLG",
+    HdrFormat.DOLBY_VISION: "Dolby Vision",
+}
 _PLAYING = frozenset({PlayerState.PLAYING, PlayerState.BUFFERING})
 _LOADING = frozenset({PlayerState.LOADING, PlayerState.BUFFERING})
 _NO_DEVICE = frozenset({DeviceStatus.NONE, DeviceStatus.UNREACHABLE})
@@ -166,6 +227,244 @@ def signed_seconds(locale: QLocale, value: float, decimals: int = 1) -> str:
 def step_text(locale: QLocale, step: float, unit: str = " s") -> str:
     """Delay step labels: "-1 s", "+0.1 s" ("+0,1 s" under a comma locale)."""
     return signed_seconds(locale, step, 0 if step == int(step) else 1) + unit
+
+
+def language_name(code: str | None) -> str:
+    """``en`` / ``eng`` / ``fre`` -> "English" / "French"; unknown or None -> "Unknown language"."""
+    key = language_key(code)
+    language = QLocale.Language.AnyLanguage if key is None else QLocale.codeToLanguage(key)
+    if language in (QLocale.Language.AnyLanguage, QLocale.Language.C):
+        return _tr("Unknown language")
+    return QLocale.languageToString(language)
+
+
+def inspector_empty(s: Snapshot) -> bool:
+    """True when the Playing File Info inspector should render its empty state (spec 3.3)."""
+    return derived.nothing_loaded(s) or (s.media is None and s.state is PlayerState.IDLE)
+
+
+def _container_name(name: str) -> str:
+    return _CONTAINER_NAMES.get(name.lower(), name.upper())
+
+
+def _video_codec_name(codec: str) -> str:
+    return _VIDEO_CODECS.get(codec.lower(), codec.upper())
+
+
+def _audio_codec_name(codec: str) -> str:
+    return _AUDIO_CODECS.get(codec.lower(), codec.upper())
+
+
+def _channel_text(channels: int, channel_layout: str | None) -> str:
+    if channels in CHANNEL_LAYOUTS:
+        return CHANNEL_LAYOUTS[channels]
+    if channel_layout:
+        return channel_layout
+    return f"{channels}ch" if channels > 0 else ""
+
+
+def format_bitrate(bps: int | None) -> str | None:
+    """``14.2 Mb/s`` / ``640 kb/s``; None when absent or non-positive."""
+    if bps is None or bps <= 0:
+        return None
+    if bps >= 1_000_000:
+        return f"{bps / 1_000_000:.1f} Mb/s"
+    return f"{round(bps / 1000)} kb/s"
+
+
+def format_file_size(size: int) -> str:
+    """Binary-unit file size: ``4.82 GB`` / ``850 MB`` / ``512 KB``."""
+    if size >= 1024**3:
+        return f"{size / 1024**3:.2f} GB"
+    if size >= 1024**2:
+        return f"{round(size / 1024**2)} MB"
+    return f"{round(size / 1024)} KB"
+
+
+def format_pipeline(plan: PlayPlan, media: MediaSummary | None) -> str:
+    """One-line cast pipeline summary (spec 3.3.4 / final §7.2)."""
+    dst_c = _container_name(plan.container)
+    if media is None:
+        parts = [dst_c]
+        if plan.video_codec:
+            parts.append(
+                _tr("copy") if plan.video_codec == COPY else _video_codec_name(plan.video_codec)
+            )
+        if plan.audio_codec:
+            parts.append(
+                _tr("copy") if plan.audio_codec == COPY else _audio_codec_name(plan.audio_codec)
+            )
+        return " · ".join(parts)
+    src_c = _container_name(media.container)
+    if plan.mode is PlayMode.DIRECT:
+        return _tr("Direct play · no conversion")
+    if plan.mode is PlayMode.REMUX:
+        return _tr("{src} \u2192 {dst} · stream copy").format(src=src_c, dst=dst_c)
+    if plan.mode is PlayMode.AUDIO_TRANSCODE:
+        parts = []
+        if src_c != dst_c:
+            parts.append(f"{src_c} \u2192 {dst_c}")
+        src_a = _audio_codec_name(media.audio.codec) if media.audio is not None else ""
+        dst_a = _audio_codec_name(plan.audio_codec)
+        a_part = f"{src_a} \u2192 {dst_a}" if src_a else dst_a
+        if (
+            plan.audio_channels is not None
+            and media.audio is not None
+            and plan.audio_channels != media.audio.channels
+        ):
+            ch = _channel_text(plan.audio_channels, None)
+            if ch:
+                a_part = f"{a_part} {ch}"
+        parts.append(a_part)
+        return " · ".join(parts)
+    parts = []
+    if src_c != dst_c:
+        parts.append(f"{src_c} \u2192 {dst_c}")
+    if media.video is not None:
+        src_v = _video_codec_name(media.video.codec)
+        dst_v = _video_codec_name(plan.video_codec)
+        parts.append(f"{src_v} \u2192 {dst_v}")
+    elif plan.video_codec and plan.video_codec != COPY:
+        parts.append(_video_codec_name(plan.video_codec))
+    if plan.audio_codec and plan.audio_codec != COPY:
+        src_a = _audio_codec_name(media.audio.codec) if media.audio is not None else ""
+        dst_a = _audio_codec_name(plan.audio_codec)
+        parts.append(f"{src_a} \u2192 {dst_a}" if src_a else dst_a)
+    if plan.tone_map:
+        parts.append(_tr("tone-mapped"))
+    if plan.deinterlace:
+        parts.append(_tr("deinterlaced"))
+    if plan.burn_subtitle_index is not None:
+        parts.append(_tr("burned-in subs"))
+    return " · ".join(parts)
+
+
+def format_video_codec(video: VideoSummary) -> str:
+    """``HEVC (Main 10 · L5.1)``, ``H.264 (High · L4.1)``, ``VP9``."""
+    name = _video_codec_name(video.codec)
+    details: list[str] = []
+    if video.profile:
+        details.append(video.profile)
+    codec_l = video.codec.lower()
+    if video.level is not None and video.level > 0:
+        if codec_l == "h264":
+            details.append(f"L{video.level / 10:.1f}")
+        elif codec_l in ("hevc", "h265"):
+            details.append(f"L{video.level / 30:.1f}")
+    return f"{name} ({' · '.join(details)})" if details else name
+
+
+def format_video_picture(video: VideoSummary) -> str:
+    """``3840 x 2160 · 23.98 fps`` or ``1920 x 1080`` (formatted with U+00D7)."""
+    base = f"{video.width} \u00d7 {video.height}"
+    if video.fps is not None and video.fps > 0:
+        fps_text = f"{video.fps:.2f}".rstrip("0").rstrip(".")
+        return f"{base} · {fps_text} fps"
+    return base
+
+
+def format_video_range(video: VideoSummary) -> tuple[str, bool]:
+    """Returns ``(label, is_hdr)``: e.g. ``('10-bit · HDR10', True)``."""
+    hdr_label = _tr(_HDR_LABELS[video.hdr])
+    text = f"{video.bit_depth}-bit · {hdr_label}"
+    if video.interlaced:
+        text = f"{text} · {_tr('Interlaced')}"
+    return text, video.hdr is not HdrFormat.NONE
+
+
+def format_audio_count(tracks: TrackState) -> str:
+    """``1 of 3`` when more than one audio track is available, else ``""``."""
+    audio_tracks = [t for t in tracks.available if t.kind is TrackKind.AUDIO]
+    total = len(audio_tracks)
+    if total <= 1:
+        return ""
+    pos = next((i for i, t in enumerate(audio_tracks, 1) if t.id == tracks.audio_id), 1)
+    return _tr("{pos} of {total}").format(pos=pos, total=total)
+
+
+def format_audio_track(audio: AudioSummary) -> str:
+    """``English · EAC3 5.1``, ``English (Commentary) · AAC 2.0``, ``AAC 2.0``."""
+    lang_part = ""
+    if audio.language is not None:
+        lang_part = language_name(audio.language)
+    title = (audio.title or "").strip()
+    if title and title.casefold() != lang_part.casefold():
+        lang_part = f"{lang_part} ({title})" if lang_part else title
+    codec_name = _audio_codec_name(audio.codec)
+    channels = _channel_text(audio.channels, audio.channel_layout)
+    codec_part = f"{codec_name} {channels}".strip()
+    return " · ".join(p for p in (lang_part, codec_part) if p)
+
+
+def format_audio_format(audio: AudioSummary) -> str | None:
+    """``48 kHz · 640 kb/s``; None when neither sample rate nor bitrate is known."""
+    parts: list[str] = []
+    if audio.sample_rate is not None and audio.sample_rate > 0:
+        parts.append(f"{audio.sample_rate / 1000:g} kHz")
+    br = format_bitrate(audio.bit_rate)
+    if br:
+        parts.append(br)
+    return " · ".join(parts) if parts else None
+
+
+def format_subtitle_count(tracks: TrackState) -> str:
+    """``None`` / ``1 track`` / ``4 tracks``."""
+    count = sum(1 for t in tracks.available if t.kind is TrackKind.SUBTITLE)
+    if count == 0:
+        return _tr("None")
+    if count == 1:
+        return _tr("1 track")
+    return _tr("{n} tracks").format(n=count)
+
+
+def format_subtitle_active(tracks: TrackState, plan: PlayPlan | None) -> str:
+    """``Off`` or ``English · SRT (External)`` / ``(Embedded)`` / ``(Burned in)``."""
+    if tracks.subtitle_id is None:
+        return _tr("Off")
+    track = next((t for t in tracks.available if t.id == tracks.subtitle_id), None)
+    if track is None:
+        return _tr("Off")
+    lang = language_name(track.language)
+    codec = SUBTITLE_CODECS.get(track.codec.lower(), track.codec.upper())
+    if (plan is not None and plan.burn_subtitle_index is not None) or track.needs_burn_in:
+        source = _tr("Burned in")
+    elif track.external:
+        source = _tr("External")
+    else:
+        source = _tr("Embedded")
+    return f"{lang} · {codec} ({source})"
+
+
+def format_file_container(media: MediaSummary) -> str:
+    """``MKV · 4.82 GB`` or ``MP4 (faststart) · 1.25 GB``."""
+    name = _container_name(media.container)
+    if media.container.lower() == "mp4" and media.faststart is not None:
+        flag = _tr("faststart") if media.faststart else _tr("no faststart")
+        name = f"{name} ({flag})"
+    return f"{name} · {format_file_size(media.size)}"
+
+
+def format_file_length(media: MediaSummary) -> str | None:
+    """``2h 08m · 5.1 Mb/s`` / ``42m 15s``; None when neither duration nor bitrate is known."""
+    parts: list[str] = []
+    if media.duration is not None and media.duration > 0:
+        total = int(media.duration)
+        hours, rest = divmod(total, 3600)
+        minutes, secs = divmod(rest, 60)
+        parts.append(f"{hours}h {minutes:02d}m" if hours else f"{minutes}m {secs:02d}s")
+    br = format_bitrate(media.bit_rate)
+    if br:
+        parts.append(br)
+    return " · ".join(parts) if parts else None
+
+
+def format_chapters(count: int) -> str | None:
+    """``1 chapter`` / ``16 chapters``; None when 0."""
+    if count <= 0:
+        return None
+    if count == 1:
+        return _tr("1 chapter")
+    return _tr("{n} chapters").format(n=count)
 
 
 def current_entry(s: Snapshot) -> QueueEntry | None:
@@ -302,6 +601,11 @@ class ElidedLabel(QLabel):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._elide()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._elide()
 
     def _elide(self) -> None:
         metrics = self.fontMetrics()
@@ -673,7 +977,7 @@ class PlayerBar(QFrame):
         self._sent_volume: int | None = None
 
         # Left
-        self.expand_button = _round("chevron-up", CONTROL["button-md"], _tr("Now playing"))
+        self.expand_button = _round("chevron-up", CONTROL["button-md"], _tr("File info"))
         self.title = ElidedLabel(_tr("Nothing playing"))
         self.title.setProperty("role", "card-title")
         self.status = QLabel()
@@ -689,8 +993,9 @@ class PlayerBar(QFrame):
         left_box = QWidget()
         left_box.setAutoFillBackground(False)
         left_box.setLayout(left)
-        left_box.setMinimumWidth(200)
+        left_box.setMinimumWidth(LEFT_MIN_WIDTH[False])
         left.setContentsMargins(0, 0, 0, 0)
+        self.left_box = left_box
 
         # Centre
         self.shuffle_button = _round("shuffle", CONTROL["button-md"], _tr("Shuffle, off"))
@@ -728,7 +1033,7 @@ class PlayerBar(QFrame):
         self.centre_box.setAutoFillBackground(False)
         self.centre_box.setLayout(centre)
         self._centre_layout = centre
-        self.centre_box.setMinimumWidth(CENTRE_WIDTH[True])
+        self.centre_box.setMinimumWidth(CENTRE_MIN_WIDE)
         self.centre_box.setMaximumWidth(CENTRE_WIDTH[False])
 
         # Right
@@ -853,10 +1158,11 @@ class PlayerBar(QFrame):
     def set_narrow(self, narrow: bool) -> None:
         self.narrow = narrow
         self._centre_hint.changeSize(CENTRE_WIDTH[narrow], 0, QSizePolicy.Policy.Preferred)
+        self.centre_box.setMinimumWidth(CENTRE_WIDTH[True] if narrow else CENTRE_MIN_WIDE)
         self.centre_box.setMaximumWidth(CENTRE_WIDTH[narrow])
         self._centre_layout.invalidate()
-        for w in (self.stop_button, self.subtitles_button, self.audio_button):
-            w.setVisible(not narrow)  # these move into the now-playing panel (spec 3.2)
+        self.left_box.setMinimumWidth(LEFT_MIN_WIDTH[narrow])
+        self.right.setSpacing(RIGHT_SPACING[narrow])
         if narrow:
             self.volume_popup_row.addWidget(self.volume)
             self.volume_button.setAccessibleName(_tr("Volume"))
@@ -970,9 +1276,13 @@ class ModeBadge(QLabel):
 
 
 class ClickableBadge(ModeBadge):
-    """The mode badge; a click opens "Why transcoding?" (the "Why?" link is the keyboard path)."""
+    """The mode badge; click or Space/Enter opens "Why transcoding?" (spec 3.3, 5.9)."""
 
     clicked = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
@@ -981,194 +1291,698 @@ class ClickableBadge(ModeBadge):
             self.clicked.emit()
         super().mouseReleaseEvent(event)
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
-class DelayRow(QWidget):
-    """Inline subtitle delay in the now-playing panel (spec 3.3 sketch, M6.12.9e):
-    ``[-1 s] [-0.1 s] +0.0 s [+0.1 s] [+1 s]``. Steps add up and one ``SetSubtitleDelay`` goes
-    out 400 ms after the last click (each one reloads); the core's echo shows when idle."""
 
-    commandRequested = Signal(object)  # Command
+class ActionToolButton(QToolButton):
+    """A ``QToolButton`` that activates on Enter/Return as well as Space (spec 5.2)."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.value_ms = 0  # what the row shows: the pending value, else the core's
-        self.core_ms = 0
-        self._timer = QTimer(self, singleShot=True, interval=DELAY_DEBOUNCE_MS)
-        self._timer.timeout.connect(self._send)
-        self.caption = QLabel(_tr("Delay"))
-        self.caption.setProperty("role", "secondary")
-        self.value = QLabel()
-        self.value.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.buttons: list[tuple[QPushButton, float]] = []
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+def _enable_tnum(widget: QWidget) -> None:
+    font = QFont(widget.font())
+    if hasattr(font, "setFeature"):
+        with contextlib.suppress(AttributeError, TypeError):
+            font.setFeature(QFont.Tag("tnum"), 1)
+        widget.setFont(font)
+
+
+def _repolish(widget: QWidget) -> None:
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+def _clear_layout(layout: QLayout) -> None:
+    """Detach widgets and delete nested sub-layouts without destroying persistent widgets."""
+    while layout.count():
+        item = layout.takeAt(0)
+        if item is None:
+            continue
+        sub = item.layout()
+        if sub is not None:
+            _clear_layout(sub)
+            sub.deleteLater()
+
+
+def _make_divider(parent: QWidget) -> QFrame:
+    line = QFrame(parent)
+    line.setObjectName("PanelDivider")
+    line.setFixedHeight(1)
+    return line
+
+
+class _KvRow(QWidget):
+    """One aligned key/value row inside a Playing File Info section."""
+
+    def __init__(self, key: str, *, tnum: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAutoFillBackground(False)
+        self.key_label = QLabel(key)
+        self.key_label.setProperty("role", "inspector-key")
+        self.key_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.value_label = ElidedLabel()
+        self.value_label.setProperty("role", "inspector-value")
+        self.value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.value_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        if tnum:
+            _enable_tnum(self.value_label)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(SPACING["s1"])
-        for step in DELAY_STEPS:
-            button = QPushButton()
-            button.setProperty("compact", "true")
-            button.clicked.connect(lambda _=False, s=step: self.step(s))
-            self.buttons.append((button, step))
-        widgets = [self.caption, *(b for b, _ in self.buttons)]
-        widgets.insert(3, self.value)  # caption, -1, -0.1, value, +0.1, +1
-        for widget in widgets:
-            row.addWidget(widget)
-        row.addStretch(1)
-        self._label()
-        self.show_tracks(TrackState(), True)
+        row.setSpacing(SPACING["s2"])
+        row.addWidget(self.key_label)
+        row.addWidget(self.value_label, 1)
 
-    def _label(self) -> None:
-        locale = self.locale()
-        for button, step in self.buttons:
-            # no unit on the steps: the row must fit the 306 px panel Beside the list
-            button.setText(step_text(locale, step, ""))
-            button.setAccessibleName(
-                _tr("Subtitle delay {step}").format(step=step_text(locale, step))
-            )
-        self._render()
+    def set_value(self, text: str | None, *, accent: bool = False) -> None:
+        if text is None:
+            self.hide()
+            return
+        role = "inspector-value-accent" if accent else "inspector-value"
+        if self.value_label.property("role") != role:
+            self.value_label.setProperty("role", role)
+            _repolish(self.value_label)
+        self.value_label.set_full_text(text)
+        self.show()
 
-    def changeEvent(self, event: QEvent) -> None:
-        super().changeEvent(event)
-        if event.type() is QEvent.Type.LocaleChange:
-            self._label()
 
-    def show_tracks(self, tracks: TrackState, enabled: bool) -> None:
-        """Disabled without subtitles, without a device and while a switch runs."""
-        on = enabled and tracks.subtitle_id is not None
-        self.setEnabled(on)
-        self.setToolTip("" if on else _tr("Turn subtitles on to adjust the delay"))
-        self.core_ms = tracks.subtitle_delay_ms
-        if not on:
-            self._timer.stop()  # the pending value has nothing to apply to
-        if not self._timer.isActive():  # the user's pending value wins over an echo
-            self.value_ms = self.core_ms
-            self._render()
+class _SectionBox(QWidget):
+    """One uppercase-headed metadata section (VIDEO / AUDIO / SUBTITLES / FILE)."""
 
-    def step(self, seconds: float) -> None:
-        limit = round(MAX_DELAY_S * 1000)
-        self.value_ms = min(max(self.value_ms + round(seconds * 1000), -limit), limit)
-        self._render()
-        self._timer.start()
+    def __init__(
+        self,
+        icon_name: str,
+        title: str,
+        rows: list[QWidget],
+        *,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setAutoFillBackground(False)
+        self.icon_label = QLabel()
+        self.icon_label.setFixedSize(14, 14)
+        set_icon(self.icon_label, icon_name, "accent-text", 14)
+        self.heading_label = QLabel(title.upper())
+        self.heading_label.setProperty("role", "inspector-section")
+        self.count_label = QLabel()
+        self.count_label.setProperty("role", "inspector-count")
+        self.count_label.hide()
 
-    def _render(self) -> None:
-        text = signed_seconds(self.locale(), self.value_ms / 1000) + " s"
-        self.value.setText(text)
-        self.value.setAccessibleName(_tr("Subtitle delay {value}").format(value=text))
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(6)
+        hdr.addWidget(self.icon_label)
+        hdr.addWidget(self.heading_label)
+        hdr.addStretch(1)
+        hdr.addWidget(self.count_label)
 
-    def _send(self) -> None:
-        if self.value_ms != self.core_ms:
-            self.commandRequested.emit(SetSubtitleDelay(self.value_ms))
+        self._col = QVBoxLayout(self)
+        self._col.setContentsMargins(0, 0, 0, 0)
+        self._col.setSpacing(3)
+        self._col.addLayout(hdr)
+        for widget in rows:
+            self._col.addWidget(widget)
+
+    def set_row_gap(self, px: int) -> None:
+        self._col.setSpacing(px)
+
+    def set_count(self, text: str) -> None:
+        self.count_label.setText(text)
+        self.count_label.setVisible(bool(text))
 
 
 class NowPlayingView(QWidget):
-    """Content of the now-playing panel (spec 3.3; M6.4.2): thumbnail, title, device, badge,
-    Stop, the Audio / Subtitles track buttons (M6.6; menus set by the main window) and the
-    inline delay row (M6.12.9e)."""
+    """Playing File Information Structured Spec Inspector (spec 3.3, M11.34).
 
-    commandRequested = Signal(object)  # Command
+    Adapts across ``Beside`` (vertical stack), ``Below`` (3-column compact grid, no eyebrow when
+    playing), and ``Overlay`` (3-column grid with ``FILE INFO`` eyebrow), plus a responsive
+    single-column fallback below 620 px and ``Nothing playing`` empty states.
+    """
+
     whyRequested = Signal()
-
-    THUMB = (160, 90)
+    subtitleDialogRequested = Signal()
+    collapseRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAutoFillBackground(False)
-        self.thumbnail = QLabel()
-        self.thumbnail.setObjectName("Thumbnail")
-        self.thumbnail.setProperty("card", "true")
-        self.thumbnail.setFixedSize(*self.THUMB)
-        self.thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thumbnail.setAccessibleName(_tr("Thumbnail"))
-        set_icon(self.thumbnail, "brand", "accent-text", 48)  # until M8.2 thumbnails
-        self.title = ElidedLabel(_tr("Nothing playing"))
-        self.title.setProperty("role", "card-title")
-        self.device = QLabel()
-        self.device.setProperty("role", "secondary")
-        self.badge = ClickableBadge()
-        self.badge.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.badge.hide()
-        self.badge.clicked.connect(self.whyRequested)
-        self.why_button = QPushButton(_tr("Why?"))
-        self.why_button.setProperty("variant", "link")
-        self.why_button.hide()
-        self.why_button.clicked.connect(self.whyRequested)
-        self.stop_button = _round("square", CONTROL["button-sm"], _tr("Stop"))
-        self.stop_button.clicked.connect(lambda: self.commandRequested.emit(Stop()))
-        self.audio_button = QPushButton(_tr("Audio"))
-        self.subtitles_button = QPushButton(_tr("Subtitles"))
-        # Beside the list (stacked, about 300 px) Audio and Subtitles do not fit on one row next
-        # to Stop: they stack in a column of equal width (M6.6 review).
-        self._tracks = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self._tracks.setSpacing(SPACING["s2"])
-        self._tracks.addWidget(self.audio_button)
-        self._tracks.addWidget(self.subtitles_button)
-        controls_row = QHBoxLayout()
-        controls_row.setSpacing(SPACING["s2"])
-        controls_row.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignTop)
-        controls_row.addLayout(self._tracks)
-        controls_row.addStretch(1)
-        self.delay_row = DelayRow()
-        # Its width never decides when the panel stacks: about 256 px fits both the stacked
-        # panel (at least 268 inside) and the row layout (480 - thumbnail = 304).
-        self.delay_row.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.delay_row.commandRequested.connect(self.commandRequested)
+        self._layout_mode: NowPlayingLayout = NowPlayingLayout.OVERLAY
+        self._empty: bool = True
+        self._width_tier: str = "wide"
+        self._built_key: tuple[NowPlayingLayout, bool, str] | None = None
+        self._delay_ms: int = 0
+        self._has_device: bool = False
+        self._show_video: bool = False
+        self._show_audio: bool = False
+        self._show_subs: bool = False
+        self._show_file: bool = False
+        self._pipeline_text: str = ""
 
-        title_row = QHBoxLayout()
-        title_row.setSpacing(SPACING["s3"])
-        title_row.addWidget(self.title)
-        title_row.addWidget(self.badge)
-        title_row.addWidget(self.why_button)
-        title_row.addStretch(1)
-        text = QVBoxLayout()
-        text.setSpacing(SPACING["s1"])
-        text.addLayout(title_row)
-        text.addWidget(self.device)
-        text.addSpacing(SPACING["s2"])
-        text.addLayout(controls_row)
-        text.addWidget(self.delay_row)
-        text.addStretch(1)
-        self._row = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
-        self._row.setContentsMargins(0, 0, 0, 0)
-        self._row.setSpacing(SPACING["s4"])
-        self._row.addWidget(self.thumbnail, 0, Qt.AlignmentFlag.AlignTop)
-        self._row.addLayout(text, 1)
-        # In the panel's scroll area (M6.12.9) take the viewport width, never the one-row
-        # minimum: else the view stays wider than the panel, never stacks and is cut (review).
+        # Collapse / close button (owned here so it sits in the panel's top header row)
+        self.collapse_button = ActionToolButton(self)
+        self.collapse_button.setObjectName("PanelCollapseButton")
+        self.collapse_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.collapse_button.clicked.connect(self.collapseRequested)
+
+        # Header widgets
+        self.eyebrow = QLabel(_tr("NOW PLAYING"), self)
+        self.eyebrow.setProperty("role", "inspector-eyebrow")
+        self.title = ElidedLabel(_tr("Nothing playing"))
+        self.title.setParent(self)
+        self.title.setProperty("role", "inspector-title")
+        self.device = QLabel(self)
+        self.device.setProperty("role", "caption")
+        self.badge = ClickableBadge()
+        self.badge.setParent(self)
+        self.badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.badge.clicked.connect(self.whyRequested)
+        self.why_button = QPushButton(_tr("Why?"), self)
+        self.why_button.setProperty("variant", "link")
+        self.why_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.why_button.clicked.connect(self.whyRequested)
+        self.pipeline_wrap = QLabel(self)
+        self.pipeline_wrap.setProperty("role", "inspector-pipeline")
+        self.pipeline_wrap.setWordWrap(True)
+        self.pipeline_elided = ElidedLabel()
+        self.pipeline_elided.setParent(self)
+        self.pipeline_elided.setProperty("role", "caption")
+
+        # Hairline dividers
+        self.header_divider = _make_divider(self)
+        self._div_audio = _make_divider(self)
+        self._div_subs = _make_divider(self)
+        self._div_file = _make_divider(self)
+
+        # VIDEO section
+        self.video_codec_row = _KvRow(_tr("Codec"))
+        self.video_picture_row = _KvRow(_tr("Picture"), tnum=True)
+        self.video_range_row = _KvRow(_tr("Range"))
+        self.video_bitrate_row = _KvRow(_tr("Bitrate"), tnum=True)
+        self.video_codec_value = self.video_codec_row.value_label
+        self.video_picture_value = self.video_picture_row.value_label
+        self.video_range_value = self.video_range_row.value_label
+        self.video_bitrate_value = self.video_bitrate_row.value_label
+        self.video_section = _SectionBox(
+            "film",
+            _tr("Video"),
+            [
+                self.video_codec_row,
+                self.video_picture_row,
+                self.video_range_row,
+                self.video_bitrate_row,
+            ],
+            parent=self,
+        )
+
+        # AUDIO section
+        self.audio_track_row = _KvRow(_tr("Track"))
+        self.audio_format_row = _KvRow(_tr("Format"), tnum=True)
+        self.audio_track_value = self.audio_track_row.value_label
+        self.audio_format_value = self.audio_format_row.value_label
+        self.audio_section = _SectionBox(
+            "audio-lines",
+            _tr("Audio"),
+            [self.audio_track_row, self.audio_format_row],
+            parent=self,
+        )
+        self.audio_count_label = self.audio_section.count_label
+
+        # SUBTITLES section (Active + Delay with "Adjust..." link)
+        self.sub_active_row = _KvRow(_tr("Active"))
+        self.sub_active_value = self.sub_active_row.value_label
+        self.sub_delay_row = QWidget()
+        self.sub_delay_row.setAutoFillBackground(False)
+        delay_key = QLabel(_tr("Delay"))
+        delay_key.setProperty("role", "inspector-key")
+        delay_key.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.sub_delay_value = QLabel()
+        self.sub_delay_value.setProperty("role", "inspector-value")
+        _enable_tnum(self.sub_delay_value)
+        self.adjust_button = QPushButton(_tr("Adjust..."))
+        self.adjust_button.setProperty("variant", "link")
+        self.adjust_button.setProperty("subtle", "true")
+        self.adjust_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.adjust_button.setAccessibleName(_tr("Adjust subtitle delay and style"))
+        self.adjust_button.setToolTip(_tr("Subtitle delay and style"))
+        self.adjust_button.setProperty(SHORTCUT, "Ctrl+Shift+S")
+        self.adjust_button.clicked.connect(self.subtitleDialogRequested)
+        delay_lay = QHBoxLayout(self.sub_delay_row)
+        delay_lay.setContentsMargins(0, 0, 0, 0)
+        delay_lay.setSpacing(SPACING["s2"])
+        delay_lay.addWidget(delay_key)
+        delay_lay.addStretch(1)
+        delay_lay.addWidget(self.sub_delay_value)
+        delay_lay.addWidget(self.adjust_button)
+        self.subtitles_section = _SectionBox(
+            "captions",
+            _tr("Subtitles"),
+            [self.sub_active_row, self.sub_delay_row],
+            parent=self,
+        )
+        self.sub_count_label = self.subtitles_section.count_label
+
+        # FILE section
+        self.file_container_row = _KvRow(_tr("Container"), tnum=True)
+        self.file_length_row = _KvRow(_tr("Length"), tnum=True)
+        self.file_chapters_row = _KvRow(_tr("Chapters"))
+        self.file_container_value = self.file_container_row.value_label
+        self.file_length_value = self.file_length_row.value_label
+        self.file_chapters_value = self.file_chapters_row.value_label
+        self.file_section = _SectionBox(
+            "info",
+            _tr("File"),
+            [self.file_container_row, self.file_length_row, self.file_chapters_row],
+            parent=self,
+        )
+
+        # Persistent 3-column containers (used in horizontal Below / Overlay)
+        self._col1 = QWidget(self)
+        self._col2 = QWidget(self)
+        self._col3 = QWidget(self)
+        self._col1_lay = QVBoxLayout(self._col1)
+        self._col2_lay = QVBoxLayout(self._col2)
+        self._col3_lay = QVBoxLayout(self._col3)
+        for col, lay in (
+            (self._col1, self._col1_lay),
+            (self._col2, self._col2_lay),
+            (self._col3, self._col3_lay),
+        ):
+            col.setAutoFillBackground(False)
+            col.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(0)
+
+        # Empty state container
+        self.empty_box = QWidget(self)
+        self.empty_box.setAutoFillBackground(False)
+        self.empty_icon = QLabel()
+        self.empty_icon.setFixedSize(32, 32)
+        set_icon(self.empty_icon, "film", "text-muted", 32)
+        self.empty_heading = QLabel(_tr("Nothing playing"))
+        self.empty_heading.setProperty("role", "body-strong")
+        self.empty_hint = QLabel(_tr("Play a file to see its stream and cast details."))
+        self.empty_hint.setProperty("role", "secondary")
+        self._empty_text_wrap = QWidget()
+        self._empty_text_wrap.setAutoFillBackground(False)
+        self._empty_text_col = QVBoxLayout(self._empty_text_wrap)
+        self._empty_text_col.setContentsMargins(0, 0, 0, 0)
+        self._empty_text_col.setSpacing(2)
+        self._empty_text_col.addWidget(self.empty_heading)
+        self._empty_text_col.addWidget(self.empty_hint)
+        self._empty_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.empty_box)
+        self._empty_layout.setContentsMargins(0, 8, 0, 8)
+        self._empty_layout.setSpacing(SPACING["s3"])
+
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(0, 0, 0, 0)
+        self._root.setSpacing(SPACING["s2"])
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-    def _controls_width(self) -> int:
-        """Width Stop and the two track buttons need on one row."""
-        buttons = (self.stop_button, self.audio_button, self.subtitles_button)
-        return sum(b.minimumSizeHint().width() for b in buttons) + 2 * SPACING["s2"]
+        self._configure_collapse_button()
+        self._rebuild_layout()
+        self._sync_visibility()
+
+    @property
+    def is_empty(self) -> bool:
+        return self._empty
+
+    @property
+    def is_vertical(self) -> bool:
+        return self._layout_mode is NowPlayingLayout.BESIDE or self._width_tier == "narrow"
+
+    @property
+    def pipeline_text(self) -> str:
+        return self._pipeline_text
+
+    def set_layout_mode(self, mode: NowPlayingLayout) -> None:
+        if mode is self._layout_mode:
+            return
+        self._layout_mode = mode
+        self._configure_collapse_button()
+        self._update_width_tier()
+        self._rebuild_layout()
+        self._sync_visibility()
+
+    def _configure_collapse_button(self) -> None:
+        beside = self._layout_mode is NowPlayingLayout.BESIDE
+        overlay = self._layout_mode is NowPlayingLayout.OVERLAY
+        size = 28 if beside else 26
+        chevron = "chevron-right" if beside else "chevron-down"
+        self.collapse_button.setFixedSize(size, size)
+        self.collapse_button.setProperty("compact", "false" if beside else "true")
+        _repolish(self.collapse_button)
+        set_icon(self.collapse_button, chevron, "text-secondary", ICON["sm"])
+        if overlay:
+            self.collapse_button.setAccessibleName(_tr("Close file info"))
+            self.collapse_button.setToolTip(_tr("Close file info"))
+            self.collapse_button.setProperty(SHORTCUT, "Esc")
+        else:
+            self.collapse_button.setAccessibleName(_tr("Hide playing file info"))
+            self.collapse_button.setToolTip(_tr("Hide file info"))
+            self.collapse_button.setProperty(SHORTCUT, "Ctrl+I")
+
+    def _compute_width_tier(self) -> str:
+        if self._layout_mode is NowPlayingLayout.BESIDE:
+            return "vertical"
+        w = self.width()
+        if w <= 0 or w >= PANEL_WIDE_BREAKPOINT:
+            return "wide"
+        if w >= PANEL_SINGLE_COL_BELOW:
+            return "medium"
+        return "narrow"
+
+    def _update_width_tier(self) -> bool:
+        tier = self._compute_width_tier()
+        if tier == self._width_tier:
+            return False
+        self._width_tier = tier
+        return True
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        # Beside the list (about 340 px) the title gets no room next to the thumbnail: stack.
-        # Long track names can need more than STACK_BELOW on one row: stack then too.
-        controls = self._controls_width()
-        stack = self.width() < max(STACK_BELOW, self.THUMB[0] + SPACING["s4"] + controls)
-        down, across = QBoxLayout.Direction.TopToBottom, QBoxLayout.Direction.LeftToRight
-        self._row.setDirection(down if stack else across)
-        # the track buttons stay on one row whenever they fit (Overlay at 800 px)
-        self._tracks.setDirection(down if self.width() < controls else across)
+        if self.isVisible() and self._update_width_tier():
+            self._rebuild_layout()
+            self._sync_visibility()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if self._update_width_tier():
+            self._rebuild_layout()
+            self._sync_visibility()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() is QEvent.Type.LocaleChange:
+            self._render_delay()
+
+    def _configure_empty_box(self, horizontal: bool) -> None:
+        _clear_layout(self._empty_layout)
+        if horizontal:
+            self._empty_layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self._empty_layout.setContentsMargins(0, 8, 0, 8)
+            self._empty_layout.setSpacing(SPACING["s3"])
+            self._empty_text_col.setSpacing(2)
+            self.empty_heading.setAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )
+            self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self.empty_hint.setWordWrap(False)
+            self._empty_layout.addStretch(1)
+            self._empty_layout.addWidget(self.empty_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._empty_layout.addWidget(self._empty_text_wrap, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._empty_layout.addStretch(1)
+        else:
+            self._empty_layout.setDirection(QBoxLayout.Direction.TopToBottom)
+            self._empty_layout.setContentsMargins(
+                SPACING["s2"], SPACING["s6"], SPACING["s2"], SPACING["s6"]
+            )
+            self._empty_layout.setSpacing(SPACING["s2"])
+            self._empty_text_col.setSpacing(SPACING["s2"])
+            self.empty_heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.empty_hint.setWordWrap(True)
+            self._empty_layout.addStretch(1)
+            self._empty_layout.addWidget(self.empty_icon, 0, Qt.AlignmentFlag.AlignHCenter)
+            self._empty_layout.addWidget(self._empty_text_wrap)
+            self._empty_layout.addStretch(1)
+
+    def _rebuild_layout(self) -> None:
+        key = (self._layout_mode, self._empty, self._width_tier)
+        if key == self._built_key:
+            return
+        self._built_key = key
+
+        _clear_layout(self._root)
+        _clear_layout(self._col1_lay)
+        _clear_layout(self._col2_lay)
+        _clear_layout(self._col3_lay)
+
+        overlay = self._layout_mode is NowPlayingLayout.OVERLAY
+        below = self._layout_mode is NowPlayingLayout.BELOW
+        self._root.setSpacing(SPACING["s2"] if overlay else 6)
+
+        if self._empty:
+            self.eyebrow.setText(_tr("NOW PLAYING"))
+            hdr = QHBoxLayout()
+            hdr.setContentsMargins(0, 0, 0, 0)
+            hdr.setSpacing(SPACING["s2"])
+            hdr.addWidget(self.eyebrow)
+            hdr.addStretch(1)
+            hdr.addWidget(self.collapse_button)
+            self._root.addLayout(hdr)
+            self._configure_empty_box(horizontal=self._layout_mode is not NowPlayingLayout.BESIDE)
+            self._root.addWidget(self.empty_box, 1)
+            return
+
+        self.eyebrow.setText(_tr("FILE INFO"))
+        if self.is_vertical:
+            for sec in (
+                self.video_section,
+                self.audio_section,
+                self.subtitles_section,
+                self.file_section,
+            ):
+                sec.set_row_gap(3)
+            hdr_block = QVBoxLayout()
+            hdr_block.setContentsMargins(0, 0, 0, 0)
+            hdr_block.setSpacing(3)
+            hdr = QHBoxLayout()
+            hdr.setContentsMargins(0, 0, 0, 0)
+            hdr.setSpacing(SPACING["s2"])
+            hdr.addWidget(self.eyebrow)
+            hdr.addStretch(1)
+            hdr.addWidget(self.collapse_button)
+            hdr_block.addLayout(hdr)
+            hdr_block.addWidget(self.title)
+            hdr_block.addWidget(self.device)
+            badge_row = QHBoxLayout()
+            badge_row.setContentsMargins(0, 0, 0, 0)
+            badge_row.setSpacing(SPACING["s2"])
+            badge_row.addWidget(self.badge)
+            badge_row.addWidget(self.why_button)
+            badge_row.addStretch(1)
+            hdr_block.addSpacing(2)
+            hdr_block.addLayout(badge_row)
+            hdr_block.addSpacing(1)
+            hdr_block.addWidget(self.pipeline_wrap)
+            self._root.addLayout(hdr_block)
+            self._root.addWidget(self.header_divider)
+            self._root.addWidget(self.video_section)
+            self._root.addWidget(self._div_audio)
+            self._root.addWidget(self.audio_section)
+            self._root.addWidget(self._div_subs)
+            self._root.addWidget(self.subtitles_section)
+            self._root.addWidget(self._div_file)
+            self._root.addWidget(self.file_section)
+            self._root.addStretch(1)
+        else:
+            row_gap = 2 if below else 4
+            for sec in (
+                self.video_section,
+                self.audio_section,
+                self.subtitles_section,
+                self.file_section,
+            ):
+                sec.set_row_gap(row_gap)
+            hdr_block = QVBoxLayout()
+            hdr_block.setContentsMargins(0, 0, 0, 0)
+            hdr_block.setSpacing(3)
+            if overlay:
+                eyebrow_row = QHBoxLayout()
+                eyebrow_row.setContentsMargins(0, 0, 0, 0)
+                eyebrow_row.setSpacing(SPACING["s2"])
+                eyebrow_row.addWidget(self.eyebrow)
+                eyebrow_row.addStretch(1)
+                eyebrow_row.addWidget(self.collapse_button)
+                hdr_block.addLayout(eyebrow_row)
+            top = QHBoxLayout()
+            top.setContentsMargins(0, 0, 0, 0)
+            top.setSpacing(SPACING["s2"] if self._width_tier == "medium" else SPACING["s3"])
+            top.addWidget(self.title, 1)
+            top.addWidget(self.device)
+            top.addWidget(self.badge)
+            top.addWidget(self.why_button)
+            if below:
+                top.addWidget(self.collapse_button)
+            hdr_block.addLayout(top)
+            hdr_block.addWidget(self.pipeline_elided)
+            self._root.addLayout(hdr_block)
+            self._root.addWidget(self.header_divider)
+
+            self._col1_lay.addWidget(self.video_section)
+            self._col1_lay.addStretch(1)
+            self._col2_lay.setSpacing(4 if below else 6)
+            self._col2_lay.addWidget(self.audio_section)
+            self._col2_lay.addWidget(self.subtitles_section)
+            self._col2_lay.addStretch(1)
+            self._col3_lay.addWidget(self.file_section)
+            self._col3_lay.addStretch(1)
+
+            grid = QHBoxLayout()
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setSpacing(SPACING["s4"] if self._width_tier == "medium" else SPACING["s5"])
+            grid.addWidget(self._col1, 1)
+            grid.addWidget(self._col2, 1)
+            grid.addWidget(self._col3, 1)
+            self._root.addLayout(grid, 1)
+
+        # Reparenting between column containers and self can leave WA_UpdatesDisabled set under QSS.
+        for sec in (
+            self.video_section,
+            self.audio_section,
+            self.subtitles_section,
+            self.file_section,
+        ):
+            sec.setUpdatesEnabled(True)
+
+        self.setTabOrder(self.collapse_button, self.badge)
+        self.setTabOrder(self.badge, self.why_button)
+        self.setTabOrder(self.why_button, self.adjust_button)
+
+    def _sync_visibility(self) -> None:
+        self.collapse_button.show()
+        if self._empty:
+            self.eyebrow.show()
+            self.empty_box.show()
+            for w in (
+                self.title,
+                self.device,
+                self.badge,
+                self.why_button,
+                self.pipeline_wrap,
+                self.pipeline_elided,
+                self.header_divider,
+                self.video_section,
+                self.audio_section,
+                self.subtitles_section,
+                self.file_section,
+                self._div_audio,
+                self._div_subs,
+                self._div_file,
+                self._col1,
+                self._col2,
+                self._col3,
+            ):
+                w.hide()
+            return
+
+        self.empty_box.hide()
+        vertical = self.is_vertical
+        show_eyebrow = vertical or self._layout_mode is NowPlayingLayout.OVERLAY
+        self.eyebrow.setVisible(show_eyebrow)
+        self.title.show()
+        self.device.setVisible(self._has_device)
+        self.badge.setVisible(self.badge.mode is not None)
+        self.why_button.setVisible(self.badge.mode is not None)
+        has_pipe = bool(self._pipeline_text)
+        self.pipeline_wrap.setVisible(vertical and has_pipe)
+        self.pipeline_elided.setVisible((not vertical) and has_pipe)
+
+        any_section = self._show_video or self._show_audio or self._show_subs or self._show_file
+        self.header_divider.setVisible(any_section)
+        self.video_section.setVisible(self._show_video)
+        self.audio_section.setVisible(self._show_audio)
+        self.subtitles_section.setVisible(self._show_subs)
+        self.file_section.setVisible(self._show_file)
+
+        if vertical:
+            self._col1.hide()
+            self._col2.hide()
+            self._col3.hide()
+            self._div_audio.setVisible(self._show_audio and self._show_video)
+            self._div_subs.setVisible(self._show_subs and (self._show_video or self._show_audio))
+            self._div_file.setVisible(
+                self._show_file and (self._show_video or self._show_audio or self._show_subs)
+            )
+        else:
+            self._div_audio.hide()
+            self._div_subs.hide()
+            self._div_file.hide()
+            self._col1.setVisible(self._show_video)
+            self._col2.setVisible(self._show_audio or self._show_subs)
+            self._col3.setVisible(self._show_file)
+
+    def _render_delay(self) -> None:
+        text = signed_seconds(self.locale(), self._delay_ms / 1000) + " s"
+        self.sub_delay_value.setText(text)
+        self.sub_delay_value.setAccessibleName(_tr("Subtitle delay {value}").format(value=text))
 
     def show_state(self, s: Snapshot, m: UiMemory, now: float) -> None:
-        c = controls(s, m, now)
+        empty = inspector_empty(s)
+        self._empty = empty
+        if empty:
+            self.title.set_full_text(_tr("Nothing playing"))
+            self.device.setText("")
+            self._has_device = False
+            self.badge.mode = None
+            self._pipeline_text = ""
+            self._show_video = self._show_audio = self._show_subs = self._show_file = False
+            self._rebuild_layout()
+            self._sync_visibility()
+            return
+
         entry = current_entry(s)
-        loaded = not derived.nothing_loaded(s)
-        self.title.set_full_text(
-            entry.title if loaded and entry is not None else _tr("Nothing playing")
-        )
+        self.title.set_full_text(entry.title if entry is not None else _tr("Nothing playing"))
         device = selected_device(s)
-        self.device.setText(
-            _tr("on {device}").format(device=device.name) if loaded and device else ""
-        )
+        self._has_device = device is not None
+        self.device.setText(_tr("on {device}").format(device=device.name) if device else "")
+
+        plan = s.plan.plan if s.plan is not None else None
         mode = derived.mode(s)
-        self.why_button.setVisible(mode is not None)
-        if mode is None:
-            self.badge.hide()
-        else:
+        if mode is not None:
             self.badge.set_mode(mode)
-            self.badge.show()
-        _enable(self.stop_button, c.stop, _tr("Stop"), c.has_device)
-        idle = derived.switching(m, s, now) is None
-        self.delay_row.show_tracks(s.tracks, c.has_device and idle)
+        else:
+            self.badge.mode = None
+
+        pipe = format_pipeline(plan, s.media) if plan is not None else ""
+        self._pipeline_text = pipe
+        self.pipeline_wrap.setText(pipe)
+        self.pipeline_elided.set_full_text(pipe)
+
+        media = s.media
+        if media is not None and media.video is not None:
+            self._show_video = True
+            v = media.video
+            self.video_codec_row.set_value(format_video_codec(v))
+            self.video_picture_row.set_value(format_video_picture(v))
+            range_text, is_hdr = format_video_range(v)
+            self.video_range_row.set_value(range_text, accent=is_hdr)
+            self.video_bitrate_row.set_value(format_bitrate(v.bit_rate))
+        else:
+            self._show_video = False
+
+        if media is not None and media.audio is not None:
+            self._show_audio = True
+            a = media.audio
+            self.audio_section.set_count(format_audio_count(s.tracks))
+            self.audio_track_row.set_value(format_audio_track(a))
+            self.audio_format_row.set_value(format_audio_format(a))
+        else:
+            self._show_audio = False
+
+        self._show_subs = True
+        self.subtitles_section.set_count(format_subtitle_count(s.tracks))
+        self.sub_active_row.set_value(format_subtitle_active(s.tracks, plan))
+        self._delay_ms = s.tracks.subtitle_delay_ms
+        self._render_delay()
+        self.sub_delay_row.setVisible(s.tracks.subtitle_id is not None)
+
+        if media is not None:
+            self._show_file = True
+            self.file_container_row.set_value(format_file_container(media))
+            self.file_length_row.set_value(format_file_length(media))
+            self.file_chapters_row.set_value(format_chapters(media.chapter_count))
+        else:
+            self._show_file = False
+
+        self._rebuild_layout()
+        self._sync_visibility()

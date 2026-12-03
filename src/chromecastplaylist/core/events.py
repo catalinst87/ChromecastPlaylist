@@ -2,10 +2,10 @@
 
 The :class:`Snapshot` is the whole state a front end renders, split into sections (``state``,
 ``progress``, ``devices``, ``volume``, ``queue``, ``plan``, ``tracks``, ``settings``,
-``playlists``, ``thumbnails``, ``power``). Each :class:`SectionEvent` carries the new value of
-exactly one section, in a field with the section's name, so a front end keeps its copy current with
-``snapshot = snapshot.apply(event)``. A new client (a WebSocket that just connected, the Qt
-window at start) gets the snapshot first, then events.
+``playlists``, ``thumbnails``, ``power``, ``media``). Each :class:`SectionEvent` carries the new
+value of exactly one section, in a field with the section's name, so a front end keeps its copy
+current with ``snapshot = snapshot.apply(event)``. A new client (a WebSocket that just connected,
+the Qt window at start) gets the snapshot first, then events.
 :class:`ErrorOccurred` changes no section.
 
 All of them serialise to JSON through ``core/messages.py`` like the commands do; ``decode_event``
@@ -48,10 +48,13 @@ from chromecastplaylist.core.messages import (
 from chromecastplaylist.core.models import (
     AudioStream,
     Device,
+    HdrFormat,
+    MediaInfo,
     PlaylistItem,
     PlayMode,
     PlayPlan,
     SubtitleStream,
+    VideoStream,
 )
 from chromecastplaylist.core.playlists import Playlist, RepeatMode, SortKey
 from chromecastplaylist.core.settings import Settings
@@ -456,6 +459,233 @@ class PowerState:
         return decode_fields(cls, data, "power")
 
 
+def _check_int(
+    owner: str, value: int, *, minimum: int | None = 0, maximum: int | None = None
+) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidDataError(f"{owner}: expected an integer")
+    if (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
+        raise InvalidDataError(f"{owner}: expected an integer in range")
+
+
+@dataclass(frozen=True, slots=True)
+class VideoSummary:
+    """Path-free summary of the active video stream (M11.34, desktop spec 13 N14)."""
+
+    codec: str
+    width: int
+    height: int
+    profile: str | None = None
+    level: int | None = None
+    fps: float | None = None
+    bit_depth: int = 8
+    interlaced: bool = False
+    hdr: HdrFormat = HdrFormat.NONE
+    bit_rate: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.codec, str):
+            raise InvalidDataError("video_summary.codec: expected a string")
+        _check_int("video_summary.width", self.width)
+        _check_int("video_summary.height", self.height)
+        if self.profile is not None and not isinstance(self.profile, str):
+            raise InvalidDataError("video_summary.profile: expected a string")
+        if self.level is not None:
+            _check_int("video_summary.level", self.level, minimum=None)
+        if self.fps is not None:
+            check_number("video_summary.fps", self.fps)
+        _check_int("video_summary.bit_depth", self.bit_depth, minimum=1, maximum=32)
+        if not isinstance(self.interlaced, bool):
+            raise InvalidDataError("video_summary.interlaced: expected a boolean")
+        if not isinstance(self.hdr, HdrFormat):
+            raise InvalidDataError("video_summary.hdr: expected a known value")
+        if self.bit_rate is not None:
+            _check_int("video_summary.bit_rate", self.bit_rate)
+
+    @classmethod
+    def from_stream(cls, stream: VideoStream) -> Self:
+        return cls(
+            codec=stream.codec,
+            width=stream.width,
+            height=stream.height,
+            profile=stream.profile,
+            level=stream.level,
+            fps=stream.fps,
+            bit_depth=stream.bit_depth,
+            interlaced=stream.interlaced,
+            hdr=stream.hdr,
+            bit_rate=stream.bit_rate,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "codec": self.codec,
+            "width": self.width,
+            "height": self.height,
+            "profile": self.profile,
+            "level": self.level,
+            "fps": self.fps,
+            "bit_depth": self.bit_depth,
+            "interlaced": self.interlaced,
+            "hdr": self.hdr.value,
+            "bit_rate": self.bit_rate,
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> Self:
+        return decode_fields(cls, data, "video_summary")
+
+
+@dataclass(frozen=True, slots=True)
+class AudioSummary:
+    """Path-free summary of the active audio stream (M11.34, desktop spec 13 N14)."""
+
+    codec: str
+    channels: int
+    channel_layout: str | None = None
+    sample_rate: int | None = None
+    bit_rate: int | None = None
+    profile: str | None = None
+    language: str | None = None
+    title: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.codec, str):
+            raise InvalidDataError("audio_summary.codec: expected a string")
+        _check_int("audio_summary.channels", self.channels)
+        for name in ("channel_layout", "profile", "language", "title"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise InvalidDataError(f"audio_summary.{name}: expected a string")
+        if self.sample_rate is not None:
+            _check_int("audio_summary.sample_rate", self.sample_rate)
+        if self.bit_rate is not None:
+            _check_int("audio_summary.bit_rate", self.bit_rate)
+
+    @classmethod
+    def from_stream(cls, stream: AudioStream) -> Self:
+        return cls(
+            codec=stream.codec,
+            channels=stream.channels,
+            channel_layout=stream.channel_layout,
+            sample_rate=stream.sample_rate,
+            bit_rate=stream.bit_rate,
+            profile=stream.profile,
+            language=stream.language,
+            title=stream.title,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "codec": self.codec,
+            "channels": self.channels,
+            "channel_layout": self.channel_layout,
+            "sample_rate": self.sample_rate,
+            "bit_rate": self.bit_rate,
+            "profile": self.profile,
+            "language": self.language,
+            "title": self.title,
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> Self:
+        return decode_fields(cls, data, "audio_summary")
+
+
+def _pick_video(info: MediaInfo, plan: PlayPlan | None) -> VideoStream | None:
+    if not info.video:
+        return None
+    if plan is None:
+        return info.video[0]
+    if plan.video_index is None:
+        return None
+    return next((v for v in info.video if v.index == plan.video_index), info.video[0])
+
+
+def _pick_audio(
+    info: MediaInfo, plan: PlayPlan | None, tracks: TrackState | None
+) -> AudioStream | None:
+    if not info.audio:
+        return None
+    index: int | None = None
+    if plan is not None and plan.audio_index is not None:
+        index = plan.audio_index
+    elif tracks is not None and tracks.audio_id is not None:
+        head, _, tail = tracks.audio_id.partition(":")
+        if head == "a" and tail.isdigit():
+            index = int(tail)
+    elif plan is not None:
+        return None
+    if index is not None:
+        found = next((a for a in info.audio if a.index == index), None)
+        if found is not None:
+            return found
+    return info.audio[0]
+
+
+@dataclass(frozen=True, slots=True)
+class MediaSummary:
+    """Path-free probed metadata summary of the current item (M11.34, desktop spec 13 N14)."""
+
+    container: str
+    size: int
+    duration: float | None = None
+    bit_rate: int | None = None
+    faststart: bool | None = None
+    chapter_count: int = 0
+    video: VideoSummary | None = None
+    audio: AudioSummary | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.container, str):
+            raise InvalidDataError("media_summary.container: expected a string")
+        _check_int("media_summary.size", self.size)
+        if self.duration is not None:
+            check_number("media_summary.duration", self.duration)
+        if self.bit_rate is not None:
+            _check_int("media_summary.bit_rate", self.bit_rate)
+        if self.faststart is not None and not isinstance(self.faststart, bool):
+            raise InvalidDataError("media_summary.faststart: expected a boolean")
+        _check_int("media_summary.chapter_count", self.chapter_count)
+        if self.video is not None and not isinstance(self.video, VideoSummary):
+            raise InvalidDataError("media_summary.video: expected an object")
+        if self.audio is not None and not isinstance(self.audio, AudioSummary):
+            raise InvalidDataError("media_summary.audio: expected an object")
+
+    @classmethod
+    def from_media(
+        cls, info: MediaInfo, plan: PlayPlan | None, tracks: TrackState | None = None
+    ) -> Self:
+        video = _pick_video(info, plan)
+        audio = _pick_audio(info, plan, tracks)
+        return cls(
+            container=info.container,
+            size=info.size,
+            duration=info.duration,
+            bit_rate=info.bit_rate,
+            faststart=info.faststart,
+            chapter_count=len(info.chapters),
+            video=None if video is None else VideoSummary.from_stream(video),
+            audio=None if audio is None else AudioSummary.from_stream(audio),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "container": self.container,
+            "size": self.size,
+            "duration": self.duration,
+            "bit_rate": self.bit_rate,
+            "faststart": self.faststart,
+            "chapter_count": self.chapter_count,
+            "video": None if self.video is None else self.video.to_dict(),
+            "audio": None if self.audio is None else self.audio.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> Self:
+        return decode_fields(cls, data, "media_summary")
+
+
 # ---------------------------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------------------------
@@ -546,6 +776,14 @@ class PowerChanged(SectionEvent):
 
 
 @dataclass(frozen=True, slots=True)
+class MediaChanged(SectionEvent):
+    """Probed metadata summary of the current item (None: nothing playing/loaded, M11.34)."""
+
+    TYPE: ClassVar[str] = "media_changed"
+    media: MediaSummary | None
+
+
+@dataclass(frozen=True, slots=True)
 class ErrorOccurred(Event):
     """Something failed. ``code``: a stable code (``core/errors.py``) a front end maps to text.
     ``skipped``: the item failed during an auto-advance and the core went on to the next one
@@ -582,6 +820,7 @@ class Snapshot(Event):
     playlists: PlaylistsState = PlaylistsState()
     thumbnails: ThumbnailInfo | None = None
     power: PowerState = field(default_factory=PowerState)
+    media: MediaSummary | None = None
 
     def apply(self, event: Event) -> "Snapshot":
         """The snapshot after ``event``: a section event replaces its section, a snapshot replaces
@@ -606,6 +845,7 @@ EVENT_TYPES: tuple[type[Event], ...] = (
     SettingsChanged,
     ThumbnailsChanged,
     PowerChanged,
+    MediaChanged,
     ErrorOccurred,
     Snapshot,
 )

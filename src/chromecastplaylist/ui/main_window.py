@@ -26,7 +26,6 @@ import math
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from enum import StrEnum
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -63,6 +62,7 @@ from PySide6.QtWidgets import (
     QAbstractSlider,
     QAbstractSpinBox,
     QApplication,
+    QBoxLayout,
     QComboBox,
     QDialog,
     QFrame,
@@ -123,7 +123,15 @@ from chromecastplaylist.ui.notices import (
     Toast,
     settings_field,
 )
-from chromecastplaylist.ui.player import NowPlayingView, PlayerBar, controls
+from chromecastplaylist.ui.player import (
+    SHORTCUT,
+    ActionToolButton,
+    NowPlayingLayout,
+    NowPlayingView,
+    PlayerBar,
+    controls,
+    inspector_empty,
+)
 from chromecastplaylist.ui.playlist import (
     Density,
     FileDialogs,
@@ -145,16 +153,20 @@ from chromecastplaylist.ui.theme.glass import (
     FloatingShadowOverlay,
     GlassBackdrop,
     apply_glass_menu,
+    install_contact_shadow,
     refresh_contact_shadows,
 )
-from chromecastplaylist.ui.theme.tokens import CONTROL, RADIUS, SPACING, TYPE
+from chromecastplaylist.ui.theme.tokens import CONTROL, ICON, RADIUS, SPACING, TYPE
 from chromecastplaylist.ui.tracks import PlanDialog, SubtitleDialog, TrackMenus, popup_at
 from chromecastplaylist.ui.tray import Tray
 from chromecastplaylist.ui.web_dialog import WebDialog
 
-OVERLAY_HEIGHT = 320
-PANEL_DEFAULT = {"beside": 340, "below": 260}
-PANEL_MIN = {"beside": 300, "below": 220}
+VIEW_PANE_MIN_W = 360
+SPLITTER_HANDLE = SPACING["s2"]  # 8 px (matches gap above PlayerBar)
+OVERLAY_HEIGHT = 236
+OVERLAY_EMPTY_HEIGHT = 148
+PANEL_DEFAULT = {"beside": 288, "below": 196}
+PANEL_MIN = {"beside": 256, "below": 176}
 _WARN_STATUS = frozenset({DeviceStatus.NONE, DeviceStatus.UNREACHABLE, DeviceStatus.RECONNECTING})
 _LATER = "Available in a later version"
 _FIT_EVENTS = frozenset(
@@ -166,7 +178,6 @@ _ARROWS = frozenset({Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Ke
 _LETTERS = frozenset(
     {Qt.Key.Key_A, Qt.Key.Key_M, Qt.Key.Key_N, Qt.Key.Key_P, Qt.Key.Key_S, Qt.Key.Key_X}
 )
-SHORTCUT = "ccShortcut"  # widget property: the key its tooltip names (spec 8)
 DENSITY_KEY = "appearance/density"
 REDUCE_EFFECTS_KEY = "appearance/reduceEffects"
 WEB_NOTICE_KEY = "web/noticeShown"  # the first-enable notice was accepted once (spec 5.11)
@@ -251,12 +262,6 @@ class ShortcutGuard(QObject):
             event.accept()
             return True
         return False
-
-
-class NowPlayingLayout(StrEnum):
-    OVERLAY = "overlay"
-    BESIDE = "beside"
-    BELOW = "below"
 
 
 log = logging.getLogger(__name__)
@@ -434,15 +439,16 @@ class MainWindow(QMainWindow):
         self.panel = QFrame()
         self.panel.setObjectName("NowPlayingPanel")
         self.panel.setAutoFillBackground(False)
-        self.collapse_button = _round_button("chevron-down", CONTROL["button-md"], _tr("Close"))
-        self.collapse_button.clicked.connect(self.close_overlay)
         self.now_playing = NowPlayingView()
+        self.collapse_button = self.now_playing.collapse_button
         self.panel_title = self.now_playing.title
-        panel_column = QVBoxLayout(self.panel)
-        panel_column.setContentsMargins(SPACING["s4"], SPACING["s4"], SPACING["s4"], SPACING["s4"])
-        panel_column.addWidget(self.collapse_button)
-        # The panel body scrolls (vertical only) rather than raise the window minimum: Beside
-        # the list a banner and the delay row (M6.12.9e) would need more than 560 px.
+        self.panel_layout = QVBoxLayout(self.panel)
+        self.panel_layout.setContentsMargins(
+            SPACING["s3"], SPACING["s3"], SPACING["s3"], SPACING["s3"]
+        )
+        self.panel_layout.setSpacing(0)
+        # The panel body scrolls (vertical only) rather than raise the window minimum on short
+        # windows or when banners are shown (spec 3.3).
         self.panel_body = scrolling(self.now_playing)
         self.panel_body.setObjectName("PanelBody")
         self.panel_body.setAutoFillBackground(False)
@@ -452,10 +458,33 @@ class MainWindow(QMainWindow):
         self.panel_body.viewport().setObjectName("GlassViewport")
         self.panel_body.viewport().setAutoFillBackground(False)
         self.now_playing.setAutoFillBackground(False)
-        panel_column.addWidget(self.panel_body, 1)
+        self.panel_layout.addWidget(self.panel_body, 1)
+
+        # Collapsed accordion floating pill tab (Option B, spec 3.3.3)
+        self.accordion_tab_holder = QWidget()
+        self.accordion_tab_holder.setObjectName("AccordionTabHolder")
+        self.accordion_tab_holder.setAutoFillBackground(False)
+        self.accordion_tab = ActionToolButton(self.accordion_tab_holder)
+        self.accordion_tab.setObjectName("AccordionTab")
+        self.accordion_tab.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.accordion_tab.setAccessibleName(_tr("Show playing file info"))
+        self.accordion_tab.setToolTip(_tr("Show file info"))
+        self.accordion_tab.setProperty(SHORTCUT, "Ctrl+I")
+        install_contact_shadow(self.accordion_tab)
+        self._accordion_layout = QBoxLayout(
+            QBoxLayout.Direction.TopToBottom, self.accordion_tab_holder
+        )
+        self._accordion_layout.setSpacing(0)
+        self._accordion_layout.addStretch(1)
+        self._accordion_layout.addWidget(self.accordion_tab, 0, Qt.AlignmentFlag.AlignCenter)
+        self._accordion_layout.addStretch(1)
+        self.accordion_tab.clicked.connect(self.expand_docked_panel)
+        self.accordion_tab_holder.hide()
+
         self.splitter = QSplitter()
         self.splitter.setAutoFillBackground(False)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(SPLITTER_HANDLE)
         # The banner borrows its height from this pane, which scrolls instead (_fit_view_pane).
         self.view_pane = scrolling(self.stack)
         self.view_pane.setObjectName("ViewPane")
@@ -467,12 +496,18 @@ class MainWindow(QMainWindow):
         self.view_pane.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # no extra Tab stop
         self.splitter.addWidget(self.view_pane)
         self.splitter.splitterMoved.connect(self._save_splitter)
-        self.panel_shadow = FloatingShadowOverlay(self.panel, RADIUS["player"], self.content)
 
         column.addWidget(header_box)
         column.addWidget(self.power_banner)  # index 1: above ErrorBanner (spec 5.15)
         column.addWidget(self.banner)
         column.addWidget(self.splitter, 1)
+        # Parent panel and accordion tab to content after splitter (and before player_bar) so
+        # docked Tab order stays View -> #PanelCollapseButton / #AccordionTab -> PlayerBar.
+        self.panel.setParent(self.content)
+        self.panel.hide()
+        self.accordion_tab_holder.setParent(self.content)
+        self.accordion_tab_holder.hide()
+        self.panel_shadow = FloatingShadowOverlay(self.panel, RADIUS["player"], self.content)
 
         # Player bar (spec 5.7).
         self.player_bar = PlayerBar()
@@ -506,8 +541,6 @@ class MainWindow(QMainWindow):
         for button, kind in (
             (self.player_bar.subtitles_button, TrackKind.SUBTITLE),
             (self.player_bar.audio_button, TrackKind.AUDIO),
-            (self.now_playing.subtitles_button, TrackKind.SUBTITLE),
-            (self.now_playing.audio_button, TrackKind.AUDIO),
         ):
             self.track_menus.attach(button, kind)
         self.subtitle_dialog: SubtitleDialog | None = None  # built on first use
@@ -521,6 +554,7 @@ class MainWindow(QMainWindow):
         self._discovery_timer.start(int(derived.DISCOVERY_S * 1000))
 
         self.sidebar.navigated.connect(lambda view: self.stack.setCurrentIndex(int(view)))
+        self.stack.currentChanged.connect(lambda _i: self._sync_view_pane_hbar())
         self.pill.clicked.connect(self.open_device_menu)
         self.device_menu.intentTriggered.connect(self.carry_out)
         self.devices_view.intentTriggered.connect(self.carry_out)
@@ -531,8 +565,9 @@ class MainWindow(QMainWindow):
         self.stack.installEventFilter(self)
         self._fit_view_pane()
         self.player_bar.commandRequested.connect(self.carry_out)
-        self.now_playing.commandRequested.connect(self.carry_out)
         self.now_playing.whyRequested.connect(self.open_plan_dialog)
+        self.now_playing.subtitleDialogRequested.connect(self.open_subtitle_dialog)
+        self.now_playing.collapseRequested.connect(self._on_panel_collapse_clicked)
         self.track_menus.commandRequested.connect(self.carry_out)
         self.track_menus.styleRequested.connect(self.open_subtitle_dialog)
         self.playlist_view.commandRequested.connect(self.carry_out)
@@ -555,6 +590,7 @@ class MainWindow(QMainWindow):
             bridge.queueChanged,
             bridge.playlistsChanged,
             bridge.planChanged,
+            bridge.mediaChanged,
             bridge.tracksChanged,
             bridge.settingsChanged,
             bridge.thumbnailsChanged,
@@ -612,6 +648,7 @@ class MainWindow(QMainWindow):
             self.tray.show()
 
         for widget, key in (
+            (self.player_bar.expand_button, "Ctrl+I"),
             (self.player_bar.play_button, "Space"),
             (self.player_bar.previous_button, "P"),
             (self.player_bar.next_button, "N"),
@@ -619,9 +656,6 @@ class MainWindow(QMainWindow):
             (self.player_bar.volume_button, "M"),
             (self.player_bar.subtitles_button, "S"),
             (self.player_bar.audio_button, "A"),
-            (self.now_playing.stop_button, "X"),
-            (self.now_playing.subtitles_button, "S"),
-            (self.now_playing.audio_button, "A"),
             (self.pill, "Ctrl+L"),
             (self.sidebar.buttons[View.PLAYLIST], "Ctrl+1"),
             (self.sidebar.buttons[View.QUEUE], "Ctrl+2"),
@@ -643,6 +677,16 @@ class MainWindow(QMainWindow):
         choices = {c.value: c for c in NowPlayingLayout}
         self.layout_choice = choices.get(str(stored), NowPlayingLayout.OVERLAY)
         self.effective_layout: NowPlayingLayout | None = None
+        self._collapsed: dict[NowPlayingLayout, bool] = {
+            NowPlayingLayout.BESIDE: bool(
+                self.ui_settings.value("nowPlaying/collapsed/beside", False, type=bool)
+            ),
+            NowPlayingLayout.BELOW: bool(
+                self.ui_settings.value("nowPlaying/collapsed/below", False, type=bool)
+            ),
+        }
+        self._applied_collapsed = False
+        self._beside_added_w = 0
         self.layout_actions[self.layout_choice].setChecked(True)
         self.resize(*tokens.DESIGN_WINDOW)
         self._apply_layout()
@@ -762,6 +806,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+3", lambda: self.sidebar.select(View.LIBRARY)),
             ("Ctrl+,", lambda: self.sidebar.select(View.SETTINGS)),
             ("Ctrl+L", self.open_device_menu),
+            ("Ctrl+I", self.toggle_file_info),
             ("Ctrl+Tab", lambda: self._cycle_tab(1)),
             ("Ctrl+Shift+Tab", lambda: self._cycle_tab(-1)),
             ("Esc", self._escape),
@@ -858,18 +903,13 @@ class MainWindow(QMainWindow):
     # ---- track menus and dialogs (spec 5.8, 5.9; M6.6) -------------------------------------
 
     def _track_popup(self, kind: TrackKind) -> None:
-        """S / A: the popup above whichever track button is on screen."""
+        """S / A: the popup above the player-bar track button."""
         audio = kind is TrackKind.AUDIO
         menu = self.track_menus.audio if audio else self.track_menus.subtitles
         if not (self.track_menus.audio_enabled() if audio else self.track_menus.enabled):
             return
-        bar, panel = self.player_bar, self.now_playing
-        buttons = (
-            (bar.audio_button, panel.audio_button)
-            if audio
-            else (bar.subtitles_button, panel.subtitles_button)
-        )
-        popup_at(menu, buttons, self.content)
+        button = self.player_bar.audio_button if audio else self.player_bar.subtitles_button
+        popup_at(menu, (button,), self.content)
 
     def open_subtitle_dialog(self) -> None:
         if self.subtitle_dialog is None:
@@ -1203,6 +1243,9 @@ class MainWindow(QMainWindow):
         s, memory, now = self.bridge.snapshot, self.bridge.memory, self._clock()
         self.player_bar.show_state(s, memory, now)
         self.now_playing.show_state(s, memory, now)
+        if self.overlay_open():
+            self._place_overlay()
+            self.panel_shadow.sync()
         c = controls(s, memory, now)
         idle = derived.switching(memory, s, now) is None
         self.track_menus.fill(s.tracks, c.has_device and idle, c.has_device)
@@ -1309,56 +1352,214 @@ class MainWindow(QMainWindow):
         self.ui_settings.setValue("nowPlaying/layout", choice.value)
         self._apply_layout()
 
+    def is_docked_collapsed(self, layout: NowPlayingLayout | None = None) -> bool:
+        target = self.effective_layout if layout is None else layout
+        if target in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW):
+            return self._collapsed.get(target, False)
+        return False
+
+    def set_docked_collapsed(self, collapsed: bool, *, move_focus: bool = False) -> None:
+        effective = self.effective_layout
+        if effective not in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW):
+            return
+        self._collapsed[effective] = collapsed
+        self.ui_settings.setValue(f"nowPlaying/collapsed/{effective.value}", collapsed)
+        self._apply_layout()
+        if move_focus:
+            if collapsed:
+                self.accordion_tab.setFocus()
+            else:
+                self.collapse_button.setFocus()
+
+    def collapse_docked_panel(self) -> None:
+        self.set_docked_collapsed(True, move_focus=True)
+
+    def expand_docked_panel(self) -> None:
+        self.set_docked_collapsed(False, move_focus=True)
+
+    def _on_panel_collapse_clicked(self) -> None:
+        if self.effective_layout is NowPlayingLayout.OVERLAY:
+            self.close_overlay()
+        else:
+            self.collapse_docked_panel()
+
+    def toggle_file_info(self) -> None:
+        """Ctrl+I (spec 3.3.3, 8.1): toggle Overlay open/close or docked expand/collapse."""
+        if self.effective_layout is NowPlayingLayout.OVERLAY:
+            self.toggle_overlay()
+        elif self.effective_layout in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW):
+            self.set_docked_collapsed(
+                not self.is_docked_collapsed(self.effective_layout), move_focus=True
+            )
+
+    def _available_screen_rect(self) -> QRect | None:
+        screen = self.screen() or QApplication.primaryScreen()
+        return None if screen is None else screen.availableGeometry()
+
+    def _expand_for_beside(self, panel_w: int) -> None:
+        """Widen the window to accommodate expanded Beside without shrinking the list (3.3.2)."""
+        if (
+            self._beside_added_w != 0
+            or self.isMaximized()
+            or self.isFullScreen()
+            or self.width() < tokens.NARROW_BREAKPOINT
+        ):
+            return
+        avail = self._available_screen_rect()
+        if avail is None:
+            return
+        delta = panel_w + SPLITTER_HANDLE
+        new_w = min(self.width() + delta, avail.width())
+        added = max(0, new_w - self.width())
+        if added <= 0:
+            return
+        self._beside_added_w = added
+        self.resize(new_w, self.height())
+        if self.x() + new_w > avail.right() + 1:
+            self.move(max(avail.left(), avail.right() + 1 - new_w), self.y())
+
+    def _restore_from_beside(self) -> None:
+        """Restore window width added for expanded Beside (spec 3.3.2)."""
+        if self._beside_added_w <= 0:
+            return
+        added = self._beside_added_w
+        self._beside_added_w = 0
+        if not self.isMaximized() and not self.isFullScreen():
+            target_w = max(tokens.MIN_WINDOW[0], self.width() - added)
+            self.resize(target_w, self.height())
+
+    def _configure_accordion_tab(self, horizontal: bool) -> None:
+        side = "right" if horizontal else "bottom"
+        if self.accordion_tab.property("side") != side:
+            self.accordion_tab.setProperty("side", side)
+            self.accordion_tab.style().unpolish(self.accordion_tab)
+            self.accordion_tab.style().polish(self.accordion_tab)
+        set_icon(
+            self.accordion_tab,
+            "chevron-left" if horizontal else "chevron-up",
+            "accent-text",
+            ICON["sm"],
+        )
+        if horizontal:
+            self.accordion_tab.setFixedSize(32, 48)
+            self._accordion_layout.setDirection(QBoxLayout.Direction.TopToBottom)
+            self._accordion_layout.setContentsMargins(2, 0, 0, 0)
+            self.accordion_tab_holder.setMinimumSize(34, 0)
+            self.accordion_tab_holder.setMaximumSize(34, 16_777_215)
+        else:
+            self.accordion_tab.setFixedSize(48, 24)
+            self._accordion_layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self._accordion_layout.setContentsMargins(0, 4, 0, 0)
+            self.accordion_tab_holder.setMinimumSize(0, 28)
+            self.accordion_tab_holder.setMaximumSize(16_777_215, 28)
+
     def _apply_layout(self) -> None:
-        """Place the panel for the choice; Beside falls back to Overlay below 1000 px."""
+        """Place the panel or accordion tab for the choice; Beside falls back to Overlay < 1000."""
         effective = self.layout_choice
         if effective is NowPlayingLayout.BESIDE and self.narrow:
             effective = NowPlayingLayout.OVERLAY
-        if effective is self.effective_layout:
+        collapsed = self.is_docked_collapsed(effective)
+        if effective is self.effective_layout and collapsed == self._applied_collapsed:
             return
+        was_beside_expanded = (
+            self.effective_layout is NowPlayingLayout.BESIDE and not self._applied_collapsed
+        )
         self.effective_layout = effective
+        self._applied_collapsed = collapsed
+
+        if was_beside_expanded and not (effective is NowPlayingLayout.BESIDE and not collapsed):
+            self._restore_from_beside()
+
         overlay = effective is NowPlayingLayout.OVERLAY
         self.expand_button.setVisible(overlay)
-        self.collapse_button.setVisible(overlay)
+        self.now_playing.set_layout_mode(effective)
         if overlay:
+            self.accordion_tab_holder.hide()
+            self.accordion_tab_holder.setParent(self.content)
             self.panel.setParent(self.content)  # out of the splitter, floats over the content
             self.panel.setMinimumSize(0, 0)
+            self.panel_layout.setContentsMargins(
+                SPACING["s3"], SPACING["s3"], SPACING["s3"], SPACING["s3"]
+            )
             self.panel.hide()
+            self.panel_shadow.sync()
+            self.backdrop.update()
             return
+
         horizontal = effective is NowPlayingLayout.BESIDE
         self.splitter.setOrientation(
             Qt.Orientation.Horizontal if horizontal else Qt.Orientation.Vertical
         )
-        self.splitter.addWidget(self.panel)
+        if collapsed:
+            self.panel.hide()
+            self.panel.setParent(self.content)  # stops GlassBackdrop painting its shadow
+            self.panel.setMinimumSize(0, 0)
+            self.panel_shadow.sync()
+            self._configure_accordion_tab(horizontal)
+            if self.splitter.indexOf(self.accordion_tab_holder) == -1:
+                self.splitter.addWidget(self.accordion_tab_holder)
+            self.accordion_tab_holder.show()
+            self.splitter.setStretchFactor(0, 1)
+            self.splitter.setStretchFactor(1, 0)
+            if (handle := self.splitter.handle(1)) is not None:
+                handle.setEnabled(False)
+            self.backdrop.update()
+            return
+
+        self.accordion_tab_holder.hide()
+        self.accordion_tab_holder.setParent(self.content)
+        pad_v = SPACING["s3"] if horizontal else 10
+        self.panel_layout.setContentsMargins(SPACING["s3"], pad_v, SPACING["s3"], pad_v)
+        if self.splitter.indexOf(self.panel) == -1:
+            self.splitter.addWidget(self.panel)
         self.panel.setMinimumSize(
             PANEL_MIN["beside"] if horizontal else 0, 0 if horizontal else PANEL_MIN["below"]
         )
         self.panel.show()
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 0)
+        if (handle := self.splitter.handle(1)) is not None:
+            handle.setEnabled(True)
+        self.panel_shadow.sync()
+        if horizontal:
+            self._expand_for_beside(self._target_panel_size(effective))
         QTimer.singleShot(0, self._restore_sizes)  # after the layout gave the splitter its size
+        self.backdrop.update()
+
+    def _target_panel_size(self, effective: NowPlayingLayout) -> int:
+        stored = self.ui_settings.value(f"nowPlaying/sizes/{effective.value}")
+        if isinstance(stored, list) and len(stored) == 2:
+            try:
+                first, second = int(stored[0]), int(stored[1])
+                if first > 0 and second > 0:
+                    return max(second, PANEL_MIN[effective.value])
+            except (TypeError, ValueError):
+                pass  # a broken stored value falls back to the default
+        return PANEL_DEFAULT[effective.value]
 
     def _restore_sizes(self) -> None:
         effective = self.effective_layout
-        if effective is None or effective is NowPlayingLayout.OVERLAY:
+        if (
+            effective is None
+            or effective is NowPlayingLayout.OVERLAY
+            or self.is_docked_collapsed(effective)
+            or self.splitter.indexOf(self.panel) != 1
+        ):
             return
         self.splitter.setSizes(self._splitter_sizes(effective))
 
     def _splitter_sizes(self, effective: NowPlayingLayout) -> list[int]:
-        stored = self.ui_settings.value(f"nowPlaying/sizes/{effective.value}")
-        if isinstance(stored, list) and len(stored) == 2:
-            try:
-                return [int(v) for v in stored]
-            except (TypeError, ValueError):
-                pass  # a broken stored value falls back to the default
         horizontal = effective is NowPlayingLayout.BESIDE
         total = self.splitter.width() if horizontal else self.splitter.height()
-        panel = PANEL_DEFAULT[effective.value]
-        return [max(total - panel, 1), panel]
+        avail = max(total - self.splitter.handleWidth(), 2)
+        panel = self._target_panel_size(effective)
+        return [max(avail - panel, 1), panel]
 
     def _save_splitter(self, _pos: int, _index: int) -> None:
-        if self.effective_layout is not None and self.effective_layout is not (
-            NowPlayingLayout.OVERLAY
+        if (
+            self.effective_layout in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW)
+            and not self.is_docked_collapsed(self.effective_layout)
+            and self.splitter.indexOf(self.panel) == 1
         ):
             sizes = self.splitter.sizes()
             self.ui_settings.setValue(f"nowPlaying/sizes/{self.effective_layout.value}", sizes)
@@ -1383,10 +1584,11 @@ class MainWindow(QMainWindow):
             self.expand_button.setFocus()
 
     def _place_overlay(self) -> None:
-        """Over the content, above the player bar, full content width (spec 3.3)."""
+        """Over the content, above the player bar, inset 24 px each side (spec 3.3)."""
         rect = self.content.rect()
         margin = SPACING["s6"]
-        height = min(OVERLAY_HEIGHT, rect.height())
+        target_h = OVERLAY_EMPTY_HEIGHT if inspector_empty(self.bridge.snapshot) else OVERLAY_HEIGHT
+        height = min(target_h, rect.height())
         self.panel.setGeometry(
             margin, rect.height() - height, max(rect.width() - 2 * margin, 0), height
         )
@@ -1417,10 +1619,18 @@ class MainWindow(QMainWindow):
             self._fit_view_pane()
         return super().eventFilter(watched, event)
 
+    def _sync_view_pane_hbar(self) -> None:
+        """Horizontal scrollbar on Settings only; other views elide/reflow cleanly (spec 3.3.2)."""
+        policy = (
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+            if self.stack.currentWidget() is self.settings_view
+            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.view_pane.setHorizontalScrollBarPolicy(policy)
+
     def _fit_view_pane(self) -> None:
-        """The view pane is as small as the views allow, less any visible banner's height
-        (the view scrolls then), so banners never raise the window minimum nor squeeze the
-        Below panel (spec 3.3, 5.10, 5.15)."""
+        """Cap view_pane min width to VIEW_PANE_MIN_W so hidden SettingsView never causes Beside
+        splitter overlap, and borrow vertical height for banners and Continue card (spec 3.3.2)."""
         hint = self.stack.minimumSizeHint()
         borrowed = sum(
             banner.height() + SPACING["s2"]
@@ -1430,7 +1640,9 @@ class MainWindow(QMainWindow):
         # The Continue card borrows too (spec 5.12): it shows on Library whenever it shows at all.
         if not self.library_view.continue_card.isHidden():
             borrowed += CARD_HEIGHT + SPACING["s4"]
-        self.view_pane.setMinimumSize(hint.width(), max(1, hint.height() - borrowed))
+        min_w = min(hint.width(), VIEW_PANE_MIN_W)
+        self.view_pane.setMinimumSize(min_w, max(1, hint.height() - borrowed))
+        self._sync_view_pane_hbar()
 
     def show_drop_frame(self) -> None:
         info = self.playlist_view.selected()

@@ -80,13 +80,17 @@ def test_qss_is_fully_substituted(scheme: str, style: UiStyle) -> None:
 @pytest.mark.parametrize("scheme", ["dark", "light"])
 @pytest.mark.parametrize("style", [UiStyle.DEFAULT, UiStyle.GLASS])
 def test_qss_focus_rules_use_fine_1px_borders(scheme: str, style: UiStyle) -> None:
-    """Every QSS :focus border uses a modern 1 px fine line (never a thick 2 px focus box)."""
+    """QSS :focus borders use a 1 px fine line except spec-designated 2 px $focus rings."""
     text = build_qss(scheme, style=style)  # type: ignore[arg-type]
+    two_px_allowed = ("QPushButton#AboutGithubLink:focus", "QToolButton#AccordionTab:focus")
     for match in re.finditer(r"[^\n]*:focus[^{]*\{[^}]*\}", text):
         block = match.group()
         if "border:" in block:
-            assert "border: 1px solid" in block, block
-            assert "2px" not in block, block
+            if any(sel in block for sel in two_px_allowed):
+                assert f"border: 2px solid {SCHEMES[scheme]['focus']};" in block, block  # type: ignore[index]
+            else:
+                assert "border: 1px solid" in block, block
+                assert "2px" not in block, block
 
 
 @pytest.mark.parametrize("scheme", ["dark", "light"])
@@ -160,6 +164,21 @@ def test_default_and_glass_qss_surface_isolation(scheme: str) -> None:
     assert glass_hint is not None
     assert f"background: {glass_css(scheme, 'menu-hint-bg')};" in glass_hint.group()  # type: ignore[arg-type]
     assert f"border: 1px solid {glass_css(scheme, 'menu-hint-border')};" in glass_hint.group()  # type: ignore[arg-type]
+
+    # M11.34 PanelDivider, PanelCollapseButton, and AccordionTab isolation (spec 7.5.2).
+    assert f"QFrame#PanelDivider {{ background: {c['border-subtle']};" in default_qss
+    assert f"QFrame#PanelDivider {{ background: {glass_css(scheme, 'rim-main')};" in glass_qss  # type: ignore[arg-type]
+    for qss in (default_qss, glass_qss):
+        assert "QToolButton#PanelCollapseButton {" in qss
+        assert 'QToolButton#AccordionTab[side="right"] { border-radius: 16px; }' in qss
+        assert 'QToolButton#AccordionTab[side="bottom"] { border-radius: 12px; }' in qss
+    default_tab = re.search(r"QToolButton#AccordionTab \{[^}]*\}", default_qss)
+    glass_tab = re.search(r"QToolButton#AccordionTab \{[^}]*\}", glass_qss)
+    assert default_tab is not None and glass_tab is not None
+    assert f"background: {c['surface-player']};" in default_tab.group()
+    assert f"border: 1px solid {c['border-strong']};" in default_tab.group()
+    assert f"background: {glass_css(scheme, 'now-playing')};" in glass_tab.group()  # type: ignore[arg-type]
+    assert f"border-top-color: {glass_css(scheme, 'highlight-top')};" in glass_tab.group()  # type: ignore[arg-type]
 
 
 @pytest.mark.gui

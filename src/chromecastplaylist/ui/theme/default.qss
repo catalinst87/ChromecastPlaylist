@@ -47,6 +47,7 @@ QFrame#NowPlayingPanel {
     border: 1px solid $border_subtle;
     border-radius: ${r_xl}px;
 }
+QFrame#PanelDivider { background: $border_subtle; max-height: 1px; min-height: 1px; border: none; }
 
 /* Banners, callouts, toast and player popups */
 QFrame[banner] {
@@ -227,6 +228,23 @@ QToolButton[round][primary="true"]:hover { background: $accent; border: 1px soli
 QToolButton[round][primary="true"]:pressed { background: $accent_border; }
 QToolButton[round][primary="true"]:disabled { background: $surface_raised; border: 1px solid $border_subtle; }
 QToolButton[round][primary="true"]:focus { border: 1px solid $text; }
+
+/* Accordion floating pill tab (spec 3.3, 7.5.2, M11.34) */
+QToolButton#AccordionTab {
+    background: $surface_player;
+    border: 1px solid $border_strong;
+}
+QToolButton#AccordionTab[side="right"] { border-radius: 16px; }
+QToolButton#AccordionTab[side="bottom"] { border-radius: 12px; }
+QToolButton#AccordionTab:hover {
+    background: $surface_hover;
+    border: 1px solid $accent_border;
+}
+QToolButton#AccordionTab:pressed {
+    background: $surface_pressed;
+    border: 1px solid $accent_border;
+}
+QToolButton#AccordionTab:focus { border: 2px solid $focus; }
 
 /* ComboBox dropdown popup surface (shared M11.23 geometry, flat Default fill) */
 QComboBox QAbstractItemView {

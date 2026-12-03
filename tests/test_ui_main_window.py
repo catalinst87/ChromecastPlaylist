@@ -131,11 +131,13 @@ def test_narrow_window_turns_the_sidebar_into_a_rail(qtbot: Any, window: MainWin
 
 
 def test_overlay_opens_and_closes(qtbot: Any, window: MainWindow) -> None:
+    from chromecastplaylist.ui.main_window import OVERLAY_EMPTY_HEIGHT
+
     assert window.effective_layout is NowPlayingLayout.OVERLAY
     assert window.expand_button.isVisible() and not window.panel.isVisible()
     window.expand_button.click()
     assert window.overlay_open()
-    assert window.panel.parent() is window.content and window.panel.height() == 320
+    assert window.panel.parent() is window.content and window.panel.height() == OVERLAY_EMPTY_HEIGHT
     window.collapse_button.click()
     assert not window.overlay_open()
     window.toggle_overlay()
@@ -146,8 +148,8 @@ def test_overlay_opens_and_closes(qtbot: Any, window: MainWindow) -> None:
 @pytest.mark.parametrize(
     ("choice", "orientation", "minimum"),
     [
-        (NowPlayingLayout.BESIDE, Qt.Orientation.Horizontal, (300, 0)),
-        (NowPlayingLayout.BELOW, Qt.Orientation.Vertical, (0, 220)),
+        (NowPlayingLayout.BESIDE, Qt.Orientation.Horizontal, (256, 0)),
+        (NowPlayingLayout.BELOW, Qt.Orientation.Vertical, (0, 176)),
     ],
 )
 def test_layout_toggle_puts_the_panel_in_the_splitter(
@@ -164,7 +166,7 @@ def test_layout_toggle_puts_the_panel_in_the_splitter(
     assert window.splitter.orientation() == orientation
     assert (window.panel.minimumWidth(), window.panel.minimumHeight()) == minimum
     assert window.panel.isVisible() and not window.expand_button.isVisible()
-    default = 340 if choice is NowPlayingLayout.BESIDE else 260
+    default = 288 if choice is NowPlayingLayout.BESIDE else 196
     qtbot.waitUntil(lambda: window.splitter.sizes()[1] == default)
     assert ui_settings.value("nowPlaying/layout") == choice.value
     window.layout_actions[NowPlayingLayout.OVERLAY].trigger()
@@ -191,16 +193,16 @@ def test_choice_and_splitter_sizes_are_remembered(
     qtbot: Any, window: MainWindow, make_window: Callable[[], MainWindow], ui_settings: QSettings
 ) -> None:
     window.set_now_playing_layout(NowPlayingLayout.BESIDE)
-    qtbot.waitUntil(lambda: window.splitter.sizes()[1] == 340)
+    qtbot.waitUntil(lambda: window.splitter.sizes()[1] == 288)
     window.splitter.moveSplitter(window.splitter.width() - 420, 1)
     moved = window.splitter.sizes()
-    assert moved[1] != 340
+    assert moved[1] != 288
     assert [int(v) for v in ui_settings.value("nowPlaying/sizes/beside")] == moved
     window.close()
     again = make_window()
     assert again.layout_choice is NowPlayingLayout.BESIDE
     assert again.layout_actions[NowPlayingLayout.BESIDE].isChecked()
-    qtbot.waitUntil(lambda: again.splitter.sizes() == moved)
+    qtbot.waitUntil(lambda: again.splitter.sizes()[1] == moved[1])
 
 
 @pytest.mark.parametrize(
@@ -220,7 +222,7 @@ def test_broken_stored_layout_values_fall_back(
     if layout == "sideways":
         assert win.layout_choice is NowPlayingLayout.OVERLAY
     else:
-        qtbot.waitUntil(lambda: win.splitter.sizes()[1] == 340)
+        qtbot.waitUntil(lambda: win.splitter.sizes()[1] == 288)
 
 
 @pytest.mark.parametrize("theme", [Theme.DARK, Theme.LIGHT])
@@ -1627,3 +1629,635 @@ def test_failure_shows_the_error_text(
     qtbot.waitUntil(lambda: win.profile_action.isEnabled(), timeout=20000)
     assert "first test clip did not play" in win.toast.label.text()
     assert not (tmp_path / "x.json").exists()
+
+
+# ---- M11.34: overlap fix, Beside expansion, accordion pill tab, Ctrl+I / focus, Overlay ------
+
+
+@pytest.mark.parametrize("width", [1000, 1100, 1400])
+def test_beside_never_overlaps_view_pane_across_views(
+    qtbot: Any, window: MainWindow, width: int
+) -> None:
+    from chromecastplaylist.ui.main_window import SPLITTER_HANDLE, VIEW_PANE_MIN_W
+
+    window.resize(width, 700)
+    window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+    qtbot.waitUntil(lambda: window.splitter.indexOf(window.panel) == 1)
+    qtbot.wait(30)
+    assert window.splitter.handleWidth() == SPLITTER_HANDLE
+    assert window.view_pane.minimumWidth() <= VIEW_PANE_MIN_W
+
+    for page in View:
+        window.sidebar.select(page)
+        QApplication.processEvents()
+        vp_rect = window.view_pane.geometry()
+        pn_rect = window.panel.geometry()
+        assert not vp_rect.intersects(pn_rect), (width, page, vp_rect, pn_rect)
+        assert vp_rect.right() < pn_rect.left(), (width, page, vp_rect, pn_rect)
+        expected_hbar = (
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+            if page is View.SETTINGS
+            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        assert window.view_pane.horizontalScrollBarPolicy() is expected_hbar
+
+
+def test_beside_window_expansion_clamping_and_restoration(
+    qtbot: Any, window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QRect
+
+    # 1080p screen: 1100 -> 1396 (+296), collapse restores 1100, re-expand widens again.
+    monkeypatch.setattr(window, "_available_screen_rect", lambda: QRect(0, 0, 1920, 1080))
+    window.resize(1100, 700)
+    window.move(100, 50)
+    window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+    assert window.width() == 1396
+    assert window._beside_added_w == 296
+    window.collapse_docked_panel()
+    assert window.width() == 1100
+    assert window._beside_added_w == 0
+    window.expand_docked_panel()
+    assert window.width() == 1396
+    assert window._beside_added_w == 296
+    window.set_now_playing_layout(NowPlayingLayout.BELOW)
+    assert window.width() == 1100
+    assert window._beside_added_w == 0
+
+    # Small screen (1280 x 800): clamps to 1280 (+180), shifts x left when near right edge.
+    monkeypatch.setattr(window, "_available_screen_rect", lambda: QRect(0, 0, 1280, 800))
+    window.resize(1100, 700)
+    window.move(150, 50)
+    window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+    assert window.width() == 1280
+    assert window._beside_added_w == 180
+    assert window.x() == 0
+    window.set_now_playing_layout(NowPlayingLayout.OVERLAY)
+    assert window.width() == 1100
+    assert window._beside_added_w == 0
+
+    # Maximized window is never resized by Beside expansion.
+    monkeypatch.setattr(window, "_available_screen_rect", lambda: QRect(0, 0, 1920, 1080))
+    monkeypatch.setattr(window, "isMaximized", lambda: True)
+    window.resize(1100, 700)
+    window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+    assert window.width() == 1100
+    assert window._beside_added_w == 0
+
+
+@pytest.mark.parametrize(
+    ("choice", "side", "tab_size", "holder_dim"),
+    [
+        (NowPlayingLayout.BESIDE, "right", (32, 48), (34, None)),
+        (NowPlayingLayout.BELOW, "bottom", (48, 24), (None, 28)),
+    ],
+)
+def test_accordion_collapse_persistence_and_handle_lock(
+    qtbot: Any,
+    window: MainWindow,
+    make_window: Callable[[], MainWindow],
+    ui_settings: QSettings,
+    choice: NowPlayingLayout,
+    side: str,
+    tab_size: tuple[int, int],
+    holder_dim: tuple[int | None, int | None],
+) -> None:
+    window.set_now_playing_layout(choice)
+    qtbot.waitUntil(lambda: window.splitter.indexOf(window.panel) == 1)
+    default_sz = 288 if choice is NowPlayingLayout.BESIDE else 196
+    qtbot.waitUntil(lambda: window.splitter.sizes()[1] == default_sz)
+    ui_settings.setValue(f"nowPlaying/sizes/{choice.value}", [500, default_sz + 20])
+
+    # Collapse via #PanelCollapseButton
+    window.collapse_button.click()
+    assert window.is_docked_collapsed(choice)
+    assert not window.panel.isVisible()
+    assert window.panel.parentWidget() is window.content
+    assert window.splitter.indexOf(window.accordion_tab_holder) == 1
+    assert window.accordion_tab.isVisible()
+    assert window.accordion_tab.property("side") == side
+    assert window.accordion_tab.size().toTuple() == tab_size
+    if holder_dim[0] is not None:
+        assert window.accordion_tab_holder.width() == holder_dim[0]
+    if holder_dim[1] is not None:
+        assert window.accordion_tab_holder.height() == holder_dim[1]
+    assert not window.splitter.handle(1).isEnabled()
+    assert ui_settings.value(f"nowPlaying/collapsed/{choice.value}", type=bool) is True
+    # Sizes key was NOT overwritten by collapsed pill dimensions.
+    assert [int(v) for v in ui_settings.value(f"nowPlaying/sizes/{choice.value}")] == [
+        500,
+        default_sz + 20,
+    ]
+    assert not window.view_pane.geometry().intersects(window.accordion_tab_holder.geometry())
+
+    # Reload window: collapsed state persists.
+    window.close()
+    again = make_window()
+    assert again.effective_layout is choice
+    assert again.is_docked_collapsed(choice)
+    assert again.accordion_tab.isVisible()
+    assert not again.panel.isVisible()
+
+    # Expand via #AccordionTab restores panel, handle, and focus.
+    again.accordion_tab.click()
+    assert not again.is_docked_collapsed(choice)
+    assert again.panel.isVisible()
+    assert again.splitter.indexOf(again.panel) == 1
+    assert again.splitter.handle(1).isEnabled()
+    assert ui_settings.value(f"nowPlaying/collapsed/{choice.value}", type=bool) is False
+
+
+def test_ctrl_i_and_esc_and_focus_across_layouts(qtbot: Any, window: MainWindow) -> None:
+    window.activateWindow()
+    # Overlay: Ctrl+I opens & closes; Esc closes and returns focus to expand_button.
+    assert window.effective_layout is NowPlayingLayout.OVERLAY
+    assert tip_with_key(window.expand_button) == "File info (Ctrl+I)"
+    assert tip_with_key(window.collapse_button) == "Close file info (Esc)"
+    qtbot.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+    assert window.overlay_open()
+    assert window.collapse_button.hasFocus()
+    qtbot.keyClick(window, Qt.Key.Key_Escape)
+    assert not window.overlay_open()
+    assert window.expand_button.hasFocus()
+
+    # Beside & Below: Ctrl+I toggles accordion; Esc NEVER collapses docked panel.
+    for choice in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW):
+        window.set_now_playing_layout(choice)
+        assert tip_with_key(window.collapse_button) == "Hide file info (Ctrl+I)"
+        assert tip_with_key(window.accordion_tab) == "Show file info (Ctrl+I)"
+        qtbot.keyClick(window, Qt.Key.Key_Escape)
+        assert not window.is_docked_collapsed(choice) and window.panel.isVisible()
+        qtbot.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+        assert window.is_docked_collapsed(choice) and window.accordion_tab.hasFocus()
+        qtbot.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+        assert not window.is_docked_collapsed(choice) and window.collapse_button.hasFocus()
+
+
+def test_media_changed_updates_inspector_and_overlay_height(
+    qtbot: Any, core: Core, bridge: CoreBridge, window: MainWindow
+) -> None:
+    from chromecastplaylist.core.events import (
+        AudioSummary,
+        MediaChanged,
+        MediaSummary,
+        PlanInfo,
+        PlayerState,
+        QueueEntry,
+        QueueState,
+        VideoSummary,
+    )
+    from chromecastplaylist.core.models import HdrFormat, PlayMode, PlayPlan
+    from chromecastplaylist.ui.main_window import OVERLAY_EMPTY_HEIGHT, OVERLAY_HEIGHT
+    from helpers.ui import push  # type: ignore[import-not-found]
+
+    window.toggle_overlay()
+    assert window.panel.height() == OVERLAY_EMPTY_HEIGHT
+    assert window.now_playing.is_empty
+
+    plan = PlayPlan(
+        mode=PlayMode.VIDEO_TRANSCODE,
+        container="mp4",
+        video_index=0,
+        audio_index=1,
+        video_codec="h264",
+        audio_codec="aac",
+        tone_map=True,
+    )
+    media = MediaSummary(
+        container="matroska",
+        size=int(4.82 * 1024**3),
+        duration=7680.0,
+        bit_rate=5_100_000,
+        chapter_count=16,
+        video=VideoSummary(
+            codec="hevc",
+            width=3840,
+            height=2160,
+            profile="Main 10",
+            level=153,
+            fps=23.976,
+            bit_depth=10,
+            hdr=HdrFormat.HDR10,
+            bit_rate=14_200_000,
+        ),
+        audio=AudioSummary(
+            codec="eac3", channels=6, sample_rate=48000, bit_rate=640_000, language="en"
+        ),
+    )
+    push(
+        qtbot,
+        core,
+        bridge,
+        Snapshot(
+            state=PlayerState.PLAYING,
+            queue=QueueState(entries=(QueueEntry("i1", "Tears of Steel"),), current_item_id="i1"),
+            plan=PlanInfo.of(plan),
+            media=media,
+        ),
+    )
+    assert not window.now_playing.is_empty
+    assert window.panel.height() == OVERLAY_HEIGHT
+    assert window.now_playing.video_codec_value.full_text == "HEVC (Main 10 · L5.1)"
+    assert window.now_playing.video_range_value.property("role") == "inspector-value-accent"
+
+    # MediaChanged(None) while stopped returns Overlay to empty state & compact 148 px height.
+    push(qtbot, core, bridge, Snapshot(state=PlayerState.IDLE, plan=PlanInfo.of(plan), media=None))
+    assert window.now_playing.is_empty
+    assert window.panel.height() == OVERLAY_EMPTY_HEIGHT
+
+    # Live MediaChanged event alone updates the inspector.
+    push(
+        qtbot,
+        core,
+        bridge,
+        Snapshot(
+            state=PlayerState.PLAYING,
+            queue=QueueState(entries=(QueueEntry("i1", "Tears of Steel"),), current_item_id="i1"),
+            plan=PlanInfo.of(plan),
+        ),
+    )
+    with qtbot.waitSignal(bridge.mediaChanged, timeout=3000):
+        core.emit(MediaChanged(media))
+    assert window.now_playing.file_chapters_value.full_text == "16 chapters"
+
+
+def test_accordion_tab_contact_shadow_glass_only_and_reduce_effects(
+    qtbot: Any, window: MainWindow
+) -> None:
+    from chromecastplaylist.core.settings import UiStyle
+
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+    window.collapse_docked_panel()
+    effect = window.accordion_tab.graphicsEffect()
+    assert effect is not None
+    try:
+        apply_theme(app, Theme.DARK, UiStyle.DEFAULT)
+        window._refresh_theme_surfaces()
+        assert not effect.isEnabled()
+
+        apply_theme(app, Theme.DARK, UiStyle.GLASS)
+        window._refresh_theme_surfaces()
+        assert effect.isEnabled()
+
+        window.set_reduce_effects(True, save=False)
+        assert not effect.isEnabled()
+        window.set_reduce_effects(False, save=False)
+        assert effect.isEnabled()
+    finally:
+        apply_theme(app, Theme.DARK, UiStyle.DEFAULT)
+        window._refresh_theme_surfaces()
+
+
+def test_beside_overlap_stress_banners_continue_card_and_short_window(
+    qtbot: Any, core: Core, bridge: CoreBridge, window: MainWindow
+) -> None:
+    from chromecastplaylist.core.events import (
+        PlaylistInfo,
+        PlaylistsState,
+        PowerState,
+        QueueEntry,
+        QueueState,
+    )
+    from chromecastplaylist.core.models import PlayMode
+    from helpers.ui import push  # type: ignore[import-not-found]
+
+    long_entries = (
+        QueueEntry(
+            "i1",
+            "Ultra Long Title " + "X" * 120,
+            duration=7200.0,
+            mode=PlayMode.VIDEO_TRANSCODE,
+            resume_position=600.0,
+        ),
+    )
+    push(
+        qtbot,
+        core,
+        bridge,
+        Snapshot(
+            state=PlayerState.IDLE,
+            queue=QueueState(entries=long_entries),
+            playlists=PlaylistsState(
+                (
+                    PlaylistInfo(
+                        "p1",
+                        "Extremely Long Playlist Name That Must Never Push Beside Panel",
+                        entries=long_entries,
+                        remembered_item_id="i1",
+                        stopped_at=600.0,
+                    ),
+                ),
+                "p1",
+            ),
+            power=PowerState(can_shutdown=True, shutdown_after_current=True),
+        ),
+    )
+    window.banner.show_error("transcode_failed", "i1", None)
+    QApplication.processEvents()
+    assert not window.playlist_view.continue_card.isHidden()
+    assert not window.power_banner.isHidden() and not window.banner.isHidden()
+
+    for width, height in ((1000, 700), (1100, 700), (1400, 700), (1000, 560)):
+        window.set_now_playing_layout(NowPlayingLayout.OVERLAY)
+        window.resize(width, height)
+        window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+        qtbot.waitUntil(lambda: window.splitter.indexOf(window.panel) == 1)
+        QApplication.processEvents()
+        assert window.height() == height
+        for page in View:
+            window.sidebar.select(page)
+            QApplication.processEvents()
+            assert not window.view_pane.geometry().intersects(window.panel.geometry())
+            assert window.view_pane.geometry().right() < window.panel.geometry().left()
+
+
+def test_beside_fullscreen_skip_and_narrow_drag_restoration(
+    qtbot: Any, window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QRect
+
+    monkeypatch.setattr(window, "_available_screen_rect", lambda: QRect(0, 0, 1920, 1080))
+    window.resize(1100, 700)
+    window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+    assert window.width() == 1396 and window._beside_added_w == 296
+
+    # Dragging < 1000 px falls back to Overlay and restores safely (>= 800, added_w == 0).
+    window.resize(950, 700)
+    QApplication.processEvents()
+    assert window.effective_layout is NowPlayingLayout.OVERLAY
+    assert window._beside_added_w == 0
+    assert window.width() >= 800
+
+    # Fullscreen window is never resized by Beside expansion.
+    window.resize(1100, 700)
+    window.set_now_playing_layout(NowPlayingLayout.OVERLAY)
+    monkeypatch.setattr(window, "isFullScreen", lambda: True)
+    window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+    assert window.width() == 1100 and window._beside_added_w == 0
+
+
+def test_inspector_badge_keys_and_adjust_open_dialogs(
+    qtbot: Any, core: Core, bridge: CoreBridge, window: MainWindow
+) -> None:
+    from chromecastplaylist.core.events import (
+        AudioSummary,
+        MediaSummary,
+        PlanInfo,
+        QueueEntry,
+        QueueState,
+        Track,
+        TrackKind,
+        TrackState,
+        VideoSummary,
+    )
+    from chromecastplaylist.core.models import PlayMode, PlayPlan
+    from helpers.ui import push  # type: ignore[import-not-found]
+
+    plan = PlayPlan(PlayMode.VIDEO_TRANSCODE, "mp4", 0, 1, "h264", "aac")
+    media = MediaSummary(
+        "matroska",
+        1024**3,
+        duration=3600.0,
+        video=VideoSummary("hevc", 1920, 1080),
+        audio=AudioSummary("aac", 2, language="en"),
+    )
+    tracks = TrackState(
+        available=(Track("x:0", TrackKind.SUBTITLE, language="en", codec="subrip", external=True),),
+        subtitle_id="x:0",
+        subtitle_delay_ms=400,
+    )
+    push(
+        qtbot,
+        core,
+        bridge,
+        Snapshot(
+            state=PlayerState.PLAYING,
+            queue=QueueState(entries=(QueueEntry("i1", "Demo"),), current_item_id="i1"),
+            plan=PlanInfo.of(plan),
+            tracks=tracks,
+            media=media,
+        ),
+    )
+    window.activateWindow()
+    window.set_now_playing_layout(NowPlayingLayout.BESIDE)
+    qtbot.waitUntil(lambda: window.splitter.indexOf(window.panel) == 1)
+
+    for key in (Qt.Key.Key_Space, Qt.Key.Key_Return):
+        window.now_playing.badge.setFocus()
+        qtbot.keyClick(window.now_playing.badge, key)
+        assert window.plan_dialog is not None and window.plan_dialog.isVisible()
+        window.plan_dialog.close()
+        QApplication.processEvents()
+
+    window.now_playing.adjust_button.click()
+    assert window.subtitle_dialog is not None and window.subtitle_dialog.isVisible()
+    window.subtitle_dialog.close()
+
+
+def _playing_inspector_snapshot(*, sub_active: bool = True) -> Snapshot:
+    from chromecastplaylist.core.events import (
+        AudioSummary,
+        MediaSummary,
+        PlanInfo,
+        PlaylistInfo,
+        PlaylistsState,
+        Progress,
+        QueueEntry,
+        QueueState,
+        Track,
+        TrackKind,
+        TrackState,
+        VideoSummary,
+    )
+    from chromecastplaylist.core.models import HdrFormat, PlayMode, PlayPlan
+
+    plan = PlayPlan(PlayMode.VIDEO_TRANSCODE, "mp4", 0, 1, "h264", "aac", tone_map=True)
+    media_info = MediaSummary(
+        "matroska",
+        5_000_000_000,
+        duration=7680.0,
+        bit_rate=5_100_000,
+        chapter_count=16,
+        video=VideoSummary(
+            "hevc", 3840, 2160, "Main 10", 153, 23.976, 10, False, HdrFormat.HDR10, 14_200_000
+        ),
+        audio=AudioSummary("eac3", 6, "5.1", 48000, 640_000, language="en"),
+    )
+    tracks = TrackState(
+        available=(Track("x:0", TrackKind.SUBTITLE, language="en", codec="subrip", external=True),),
+        subtitle_id="x:0" if sub_active else None,
+        subtitle_delay_ms=400 if sub_active else 0,
+    )
+    entries = (QueueEntry("i1", "Tears of Steel"),)
+    return Snapshot(
+        state=PlayerState.PLAYING,
+        progress=Progress(120.0, 7680.0),
+        devices=DeviceState((DeviceSummary("d1", "Living Room TV", "Chromecast Ultra"),), "d1"),
+        queue=QueueState(entries=entries, current_item_id="i1"),
+        playlists=PlaylistsState((PlaylistInfo("p1", "Movie Night", entries=entries),), "p1"),
+        plan=PlanInfo.of(plan),
+        tracks=tracks,
+        media=media_info,
+    )
+
+
+@pytest.mark.parametrize("theme", [Theme.DARK, Theme.LIGHT])
+def test_glass_overlay_to_beside_paints_metadata_sections(
+    qtbot: Any, core: Core, bridge: CoreBridge, ui_settings: QSettings, theme: Theme
+) -> None:
+    from helpers.ui import push  # type: ignore[import-not-found]
+
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    push(qtbot, core, bridge, _playing_inspector_snapshot())
+    try:
+        apply_theme(app, theme, UiStyle.GLASS)
+        win = MainWindow(bridge, ui_settings=ui_settings)
+        qtbot.addWidget(win)
+        win._available_screen_rect = lambda: QRect(0, 0, 1920, 1080)
+        win.show()
+        for _ in range(5):
+            QApplication.processEvents()
+
+        win.set_now_playing_layout(NowPlayingLayout.BESIDE)
+        qtbot.waitUntil(lambda: win.splitter.indexOf(win.panel) == 1)
+        for _ in range(5):
+            QApplication.processEvents()
+
+        np = win.now_playing
+        sections = (np.video_section, np.audio_section, np.subtitles_section, np.file_section)
+
+        def assert_sections_painted() -> None:
+            for sec in sections:
+                assert sec.updatesEnabled()
+                assert all(child.updatesEnabled() for child in sec.findChildren(QWidget))
+                img = sec.grab().toImage()
+                colors = {
+                    img.pixel(x, y)
+                    for x in range(0, img.width(), 4)
+                    for y in range(0, img.height(), 4)
+                }
+                assert len(colors) > 1
+
+        for mode in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW, NowPlayingLayout.BESIDE):
+            win.set_now_playing_layout(mode)
+            for _ in range(5):
+                QApplication.processEvents()
+            assert_sections_painted()
+
+        # Narrow fallback (< 1000 px -> Overlay) then wide back to Beside must also paint cleanly.
+        win.resize(800, 600)
+        for _ in range(5):
+            QApplication.processEvents()
+        assert win.effective_layout is NowPlayingLayout.OVERLAY
+        win.resize(1100, 700)
+        qtbot.waitUntil(lambda: win.splitter.indexOf(win.panel) == 1)
+        for _ in range(5):
+            QApplication.processEvents()
+        assert_sections_painted()
+    finally:
+        apply_theme(app, Theme.DARK, UiStyle.DEFAULT)
+
+
+def test_docked_tab_order_expanded_and_collapsed(
+    qtbot: Any, core: Core, bridge: CoreBridge, window: MainWindow
+) -> None:
+    from helpers.ui import push  # type: ignore[import-not-found]
+
+    push(qtbot, core, bridge, _playing_inspector_snapshot())
+    window.activateWindow()
+
+    def walk_key(
+        start: QWidget, key: Qt.Key, mods: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier
+    ) -> list[QWidget]:
+        start.setFocus()
+        QApplication.processEvents()
+        order: list[QWidget] = []
+        cur = QApplication.focusWidget()
+        for _ in range(40):
+            if cur is None or cur in order:
+                break
+            order.append(cur)
+            qtbot.keyClick(cur, key, mods)
+            QApplication.processEvents()
+            cur = QApplication.focusWidget()
+        return order
+
+    def assert_mid_order(expected_mid: list[QWidget]) -> None:
+        fwd = walk_key(window.sidebar.buttons[View.PLAYLIST], Qt.Key.Key_Tab)
+        view_idx = fwd.index(window.playlist_view.list)
+        end_idx = view_idx + 1 + len(expected_mid)
+        assert fwd[view_idx + 1 : end_idx] == expected_mid
+        after = fwd[end_idx]
+        assert window.player_bar.isAncestorOf(after)
+        assert fwd.index(window.pill) < view_idx
+
+        bwd = walk_key(after, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+        rev_expected = [after, *reversed(expected_mid), window.playlist_view.list]
+        assert bwd[: len(rev_expected)] == rev_expected
+
+    np = window.now_playing
+    for layout in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW):
+        push(qtbot, core, bridge, _playing_inspector_snapshot(sub_active=True))
+        window.set_now_playing_layout(layout)
+        qtbot.waitUntil(lambda: window.splitter.indexOf(window.panel) == 1)
+        QApplication.processEvents()
+        assert_mid_order([np.collapse_button, np.badge, np.why_button, np.adjust_button])
+
+        # With subtitles off, Adjust... is hidden and Tab/Shift+Tab skips cleanly to PlayerBar.
+        push(qtbot, core, bridge, _playing_inspector_snapshot(sub_active=False))
+        QApplication.processEvents()
+        assert_mid_order([np.collapse_button, np.badge, np.why_button])
+
+        push(qtbot, core, bridge, _playing_inspector_snapshot(sub_active=True))
+        window.collapse_docked_panel()
+        QApplication.processEvents()
+        assert_mid_order([window.accordion_tab])
+
+        window.accordion_tab.click()
+        qtbot.waitUntil(lambda: window.splitter.indexOf(window.panel) == 1)
+        QApplication.processEvents()
+        assert_mid_order([np.collapse_button, np.badge, np.why_button, np.adjust_button])
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter])
+def test_panel_collapse_and_accordion_tab_activate_on_return_and_enter(
+    qtbot: Any,
+    core: Core,
+    bridge: CoreBridge,
+    window: MainWindow,
+    sent: list[Any],
+    key: Qt.Key,
+) -> None:
+    from chromecastplaylist.ui.main_window import ShortcutGuard
+    from helpers.ui import push  # type: ignore[import-not-found]
+
+    push(qtbot, core, bridge, _playing_inspector_snapshot())
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    guard = ShortcutGuard(window)
+    app.installEventFilter(guard)
+    window.activateWindow()
+    try:
+        sent.clear()
+        # Overlay: Space/Return/Enter on #PanelCollapseButton closes overlay -> expand_button.
+        window.set_now_playing_layout(NowPlayingLayout.OVERLAY)
+        window.toggle_overlay()
+        assert window.overlay_open() and window.collapse_button.hasFocus()
+        qtbot.keyClick(window.collapse_button, key)
+        assert not window.overlay_open() and window.expand_button.hasFocus()
+
+        # Beside & Below: Space/Return/Enter toggles collapse/expand and moves focus.
+        for layout in (NowPlayingLayout.BESIDE, NowPlayingLayout.BELOW):
+            window.set_now_playing_layout(layout)
+            window.collapse_button.setFocus()
+            qtbot.keyClick(window.collapse_button, key)
+            assert window.is_docked_collapsed(layout) and window.accordion_tab.hasFocus()
+
+            qtbot.keyClick(window.accordion_tab, key)
+            assert not window.is_docked_collapsed(layout) and window.collapse_button.hasFocus()
+        assert not sent
+    finally:
+        app.removeEventFilter(guard)

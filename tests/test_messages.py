@@ -5,6 +5,7 @@ import copy
 import dataclasses
 import itertools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -21,11 +22,15 @@ from chromecastplaylist.core.errors import InvalidDataError, ProtocolVersionErro
 from chromecastplaylist.core.messages import PROTOCOL_VERSION, Message, loads
 from chromecastplaylist.core.models import (
     AudioStream,
+    Chapter,
     Device,
+    HdrFormat,
+    MediaInfo,
     PlaylistItem,
     PlayMode,
     PlayPlan,
     SubtitleStream,
+    VideoStream,
 )
 from chromecastplaylist.core.playlists import RepeatMode, SortKey
 from chromecastplaylist.core.settings import HardwareAccel, OnQuit, Theme
@@ -85,6 +90,36 @@ PLAYLISTS = e.PlaylistsState(
     active_id="1",
 )
 POWER = e.PowerState(can_shutdown=True, shutdown_after_current=True, countdown_remaining_s=12)
+MEDIA = e.MediaSummary(
+    container="matroska",
+    size=4_820_000_000,
+    duration=7680.0,
+    bit_rate=5_100_000,
+    faststart=None,
+    chapter_count=16,
+    video=e.VideoSummary(
+        codec="hevc",
+        width=3840,
+        height=2160,
+        profile="Main 10",
+        level=153,
+        fps=23.976,
+        bit_depth=10,
+        interlaced=False,
+        hdr=HdrFormat.HDR10,
+        bit_rate=14_200_000,
+    ),
+    audio=e.AudioSummary(
+        codec="eac3",
+        channels=6,
+        channel_layout="5.1(side)",
+        sample_rate=48000,
+        bit_rate=640000,
+        profile="Dolby Digital Plus",
+        language="en",
+        title="Main",
+    ),
+)
 FULL_SNAPSHOT = e.Snapshot(
     state=e.PlayerState.PLAYING,
     progress=PROGRESS,
@@ -96,6 +131,7 @@ FULL_SNAPSHOT = e.Snapshot(
     settings=SETTINGS,
     playlists=PLAYLISTS,
     power=POWER,
+    media=MEDIA,
 )
 
 COMMAND_SAMPLES: list[c.Command] = [
@@ -180,6 +216,8 @@ EVENT_SAMPLES: list[e.Event] = [
     ),
     e.PowerChanged(e.PowerState()),
     e.PowerChanged(POWER),
+    e.MediaChanged(MEDIA),
+    e.MediaChanged(None),
     e.ErrorOccurred("cast_timeout", "i1"),
     e.ErrorOccurred("probe_failed"),
     e.Snapshot(),
@@ -516,6 +554,7 @@ def test_events_rebuild_the_full_snapshot() -> None:
         e.SettingsChanged(FULL_SNAPSHOT.settings),
         e.PlaylistsChanged(FULL_SNAPSHOT.playlists),
         e.PowerChanged(FULL_SNAPSHOT.power),
+        e.MediaChanged(FULL_SNAPSHOT.media),
     ):
         snap = snap.apply(event)
     assert snap == FULL_SNAPSHOT
@@ -931,14 +970,16 @@ def test_wire_tags_are_stable() -> None:
             # M8.2 seek-preview sprite
             "thumbnails_changed "
             # M11.21.3 host computer shutdown
-            "power_changed"
+            "power_changed "
+            # M11.34 path-free playing file info summary
+            "media_changed"
         )
     )
     assert PROTOCOL_VERSION == 1
     assert sorted(e.Snapshot().to_dict()) == sorted(
         _words(
             "v type state progress devices volume queue plan tracks settings playlists thumbnails "
-            "power"
+            "power media"
         )
     )
     assert sorted(e.PlayerState) == sorted(
@@ -1276,3 +1317,216 @@ def test_import_is_warning_free_and_isolated() -> None:
 
 def test_loads_returns_plain_objects() -> None:
     assert loads('{"a": [1, 2.5, null]}') == {"a": [1, 2.5, None]}
+
+
+# --- M11.34: MediaSummary / VideoSummary / AudioSummary / MediaChanged ---------------------
+
+
+def test_media_summary_dict_and_event_round_trips() -> None:
+    assert MEDIA.video is not None and MEDIA.audio is not None
+    assert e.VideoSummary.from_dict(MEDIA.video.to_dict()) == MEDIA.video
+    assert e.AudioSummary.from_dict(MEDIA.audio.to_dict()) == MEDIA.audio
+    assert e.MediaSummary.from_dict(MEDIA.to_dict()) == MEDIA
+    # Optional fields default cleanly and unknown forward-compat keys are ignored
+    minimal_video = e.VideoSummary.from_dict(
+        {"codec": "h264", "width": 1920, "height": 1080, "future": 1}
+    )
+    assert minimal_video == e.VideoSummary("h264", 1920, 1080)
+    minimal_audio = e.AudioSummary.from_dict({"codec": "aac", "channels": 2, "future": True})
+    assert minimal_audio == e.AudioSummary("aac", 2)
+    minimal_media = e.MediaSummary.from_dict({"container": "mp4", "size": 1024, "extra": "x"})
+    assert minimal_media == e.MediaSummary("mp4", 1024)
+    # Event + Snapshot round-trip through JSON
+    for ev in (e.MediaChanged(MEDIA), e.MediaChanged(None), e.Snapshot(media=MEDIA)):
+        assert e.decode_event(ev.to_dict()) == ev
+        assert e.event_from_json(ev.to_json()) == ev
+    # Snapshot.apply updates only media and clears cleanly to None
+    snap = e.Snapshot().apply(e.MediaChanged(MEDIA))
+    assert snap.media == MEDIA
+    assert snap.apply(e.MediaChanged(None)).media is None
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: e.VideoSummary.from_dict("not-an-object"),
+        lambda: e.VideoSummary.from_dict({"codec": "h264", "width": -1, "height": 1080}),
+        lambda: e.VideoSummary.from_dict({"codec": "h264", "width": True, "height": 1080}),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "bit_depth": 0}
+        ),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "bit_depth": 64}
+        ),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "fps": -24.0}
+        ),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "fps": float("nan")}
+        ),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "hdr": "hdr99"}
+        ),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "bit_rate": -10}
+        ),
+        lambda: e.AudioSummary.from_dict({"codec": "aac", "channels": -1}),
+        lambda: e.AudioSummary.from_dict({"codec": "aac", "channels": False}),
+        lambda: e.AudioSummary.from_dict({"codec": "aac", "channels": 2, "sample_rate": -48000}),
+        lambda: e.AudioSummary.from_dict({"codec": "aac", "channels": 2, "bit_rate": -1}),
+        lambda: e.MediaSummary.from_dict({"container": "mkv", "size": -1}),
+        lambda: e.MediaSummary.from_dict({"container": "mkv", "size": 10, "duration": -1.0}),
+        lambda: e.MediaSummary.from_dict(
+            {"container": "mkv", "size": 10, "duration": float("inf")}
+        ),
+        lambda: e.MediaSummary.from_dict({"container": "mkv", "size": 10, "chapter_count": -1}),
+        lambda: e.MediaSummary.from_dict({"container": "mkv", "size": 10, "faststart": "yes"}),
+        lambda: e.MediaSummary.from_dict({"container": "mkv", "size": 10, "video": "bad"}),
+    ],
+)
+def test_media_summary_validation_rejects_bad_values(build: Any) -> None:
+    with pytest.raises(InvalidDataError):
+        build()
+
+
+def test_media_summary_from_media_selection_and_edge_cases() -> None:
+    v0 = VideoStream(
+        index=0,
+        codec="hevc",
+        width=3840,
+        height=2160,
+        profile="Main 10",
+        level=153,
+        fps=23.976,
+        bit_depth=10,
+        hdr=HdrFormat.HDR10,
+        bit_rate=14_000_000,
+    )
+    v3 = VideoStream(index=3, codec="h264", width=1280, height=720, level=31, fps=30.0)
+    a1 = AudioStream(
+        index=1, codec="eac3", channels=6, channel_layout="5.1", sample_rate=48000, language="en"
+    )
+    a2 = AudioStream(
+        index=2,
+        codec="aac",
+        channels=2,
+        channel_layout="stereo",
+        sample_rate=44100,
+        bit_rate=192000,
+        language="fr",
+        title="Commentary",
+    )
+    info = MediaInfo(
+        path=Path("/private/secret_user/Downloads/hidden_movie_2026.mkv"),
+        format_name="matroska,webm",
+        size=1_234_567,
+        duration=3661.0,
+        bit_rate=2_500_000,
+        video=(v0, v3),
+        audio=(a1, a2),
+        subtitles=(SubtitleStream(index=4, codec="subrip", is_text=True, language="en"),),
+        chapters=(Chapter(0.0, 600.0, "Intro"), Chapter(600.0, 3661.0, "Main")),
+        faststart=None,
+    )
+    # Picks active video & audio from PlayPlan
+    plan = PlayPlan(PlayMode.DIRECT, "matroska", video_index=3, audio_index=2)
+    summary = e.MediaSummary.from_media(info, plan, e.TrackState(audio_id="a:1"))
+    assert summary.container == "matroska"
+    assert summary.size == 1_234_567
+    assert summary.duration == 3661.0
+    assert summary.bit_rate == 2_500_000
+    assert summary.chapter_count == 2
+    assert summary.video is not None and summary.video.codec == "h264"
+    assert summary.audio is not None and summary.audio.codec == "aac"
+    assert summary.audio.language == "fr" and summary.audio.title == "Commentary"
+
+    # Privacy: zero path, directory, or filename leakage in serialized MediaChanged / Snapshot
+    for payload in (e.MediaChanged(summary).to_json(), e.Snapshot(media=summary).to_json()):
+        for sensitive in ("/private", "secret_user", "Downloads", "hidden_movie_2026"):
+            assert sensitive not in payload
+
+    # plan=None: picks first video and selected tracks.audio_id (else first audio)
+    from_tracks = e.MediaSummary.from_media(info, None, e.TrackState(audio_id="a:2"))
+    assert from_tracks.video is not None and from_tracks.video.codec == "hevc"
+    assert from_tracks.audio is not None and from_tracks.audio.codec == "aac"
+
+    from_defaults = e.MediaSummary.from_media(info, None, e.TrackState())
+    assert from_defaults.video is not None and from_defaults.video.codec == "hevc"
+    assert from_defaults.audio is not None and from_defaults.audio.codec == "eac3"
+
+    # Audio-only file (no video streams) -> video is None
+    audio_only = MediaInfo(
+        path=Path("/secret/music/track01.flac"),
+        format_name="flac",
+        size=42_000_000,
+        duration=215.5,
+        audio=(AudioStream(index=0, codec="flac", channels=2, sample_rate=44100),),
+    )
+    audio_plan = PlayPlan(PlayMode.DIRECT, "flac", video_index=None, audio_index=0)
+    audio_summary = e.MediaSummary.from_media(audio_only, audio_plan, e.TrackState())
+    assert audio_summary.video is None
+    assert audio_summary.audio is not None and audio_summary.audio.codec == "flac"
+
+    # Audio-only device plan on video file -> video is None
+    audio_device_plan = PlayPlan(PlayMode.DIRECT, "mp4", video_index=None, audio_index=1)
+    assert e.MediaSummary.from_media(info, audio_device_plan, e.TrackState()).video is None
+
+    # Silent video (no audio streams) -> audio is None
+    silent = MediaInfo(
+        path=Path("/secret/clip.mp4"),
+        format_name="mov,mp4,m4a,3gp,3g2,mj2",
+        size=500_000,
+        duration=10.0,
+        video=(v0,),
+        faststart=True,
+    )
+    silent_plan = PlayPlan(PlayMode.DIRECT, "mp4", video_index=0, audio_index=None)
+    silent_summary = e.MediaSummary.from_media(silent, silent_plan, e.TrackState())
+    assert silent_summary.container == "mp4" and silent_summary.faststart is True
+    assert silent_summary.video is not None and silent_summary.audio is None
+
+    # Non-UTF-8 / surrogate filenames and sensitive dirs never leak into serialized JSON
+    weird = MediaInfo(
+        path=Path("/home/private_user/SecretFolder") / os.fsdecode(b"movie_\xff_hidden.mkv"),
+        format_name="matroska,webm",
+        size=4096,
+        duration=60.0,
+        video=(v0,),
+        audio=(a1,),
+    )
+    weird_summary = e.MediaSummary.from_media(weird, PlayPlan(PlayMode.DIRECT, "matroska", 0, 1))
+    for payload in (
+        e.MediaChanged(weird_summary).to_json(),
+        e.Snapshot(media=weird_summary).to_json(),
+    ):
+        for leaked in ("private_user", "SecretFolder", "movie_", "\\udcff"):
+            assert leaked not in payload
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: e.VideoSummary.from_dict({"codec": "h264", "width": 1920, "height": False}),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "level": True}
+        ),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "fps": float("-inf")}
+        ),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "fps": 10**400}
+        ),
+        lambda: e.VideoSummary.from_dict(
+            {"codec": "h264", "width": 1920, "height": 1080, "bit_rate": True}
+        ),
+        lambda: e.AudioSummary.from_dict({"codec": "aac", "channels": 2, "sample_rate": True}),
+        lambda: e.AudioSummary.from_dict({"codec": "aac", "channels": 2, "bit_rate": False}),
+        lambda: e.MediaSummary.from_dict({"container": "mp4", "size": True}),
+        lambda: e.MediaSummary.from_dict({"container": "mp4", "size": 10, "duration": 10**400}),
+        lambda: e.MediaSummary.from_dict({"container": "mp4", "size": 10, "chapter_count": True}),
+        lambda: e.MediaSummary.from_dict({"container": "mp4", "size": 10, "bit_rate": -5}),
+    ],
+)
+def test_media_summary_fuzz_rejects_bools_and_non_finite(build: Any) -> None:
+    with pytest.raises(InvalidDataError):
+        build()

@@ -94,8 +94,8 @@ from chromecastplaylist.ui.main_window import MainWindow, NowPlayingLayout
 from chromecastplaylist.ui.notices import Target
 from chromecastplaylist.ui.player import (
     BADGE_ICONS,
-    DelayRow,
     ModeBadge,
+    NowPlayingView,
     signed_seconds,
     step_text,
 )
@@ -2605,7 +2605,7 @@ def test_banner_with_very_long_hint_and_details_open_probe(
 ) -> None:
     """A 3-sentence hint with Details open still keeps the minimum and the panel."""
     from chromecastplaylist.ui import notices
-    from chromecastplaylist.ui.main_window import NowPlayingLayout
+    from chromecastplaylist.ui.main_window import PANEL_MIN, NowPlayingLayout
 
     monkeypatch.setattr(
         notices, "error_hint", lambda *_a, **_k: "A fairly long hint sentence that wraps. " * 3
@@ -2619,7 +2619,7 @@ def test_banner_with_very_long_hint_and_details_open_probe(
     qtbot.wait(100)
     _settled(qtbot, window)
     assert window.minimumSizeHint().height() <= 560
-    assert window.splitter.sizes()[1] >= 220, window.splitter.sizes()
+    assert window.splitter.sizes()[1] >= PANEL_MIN["below"], window.splitter.sizes()
 
 
 # ----------------------------------------------------------------------
@@ -2848,118 +2848,51 @@ def test_panel_and_dialog_use_the_icon_badge(qtbot: Any) -> None:
     assert isinstance(panel.badge, ModeBadge)
 
 
-# ---- 9e: inline delay row in the now-playing panel ----------------------------------------------
+# ---- 9e (updated M11.34): subtitle delay readout + Adjust... link in NowPlayingView -------------
 
 
-@pytest.fixture
-def delay_row(qtbot: Any) -> tuple[DelayRow, list[Command]]:
-    row = DelayRow()
-    row.setLocale(DOT)
-    qtbot.addWidget(row)
-    out: list[Command] = []
-    row.commandRequested.connect(out.append)
-    return row, out
-
-
-def test_delay_row_steps_are_debounced(qtbot: Any, delay_row: Any) -> None:
-    row, out = delay_row
-    row.show_tracks(SUBS_ON, True)
-    assert row.isEnabled() and row.value.text() == "+0.0 s"
-    assert [b.text() for b, _ in row.buttons] == ["-1", "-0.1", "+0.1", "+1"]
-    assert row.buttons[0][0].accessibleName() == "Subtitle delay -1 s"
-    for button, step in row.buttons:
-        if step > 0:
-            button.click()
-    row.buttons[2][0].click()
-    assert out == [] and row.value.text() == "+1.2 s"
-    with qtbot.waitSignal(row.commandRequested, timeout=2000):
-        pass
-    assert out == [SetSubtitleDelay(1200)]
-    row.show_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=1200), True)  # echo
-    row.buttons[0][0].click()
-    row.buttons[3][0].click()  # back to where the core is: nothing to send
-    qtbot.wait(600)
-    assert out == [SetSubtitleDelay(1200)]
-
-
-def test_delay_row_pending_value_wins_and_echo_shows_when_idle(qtbot: Any, delay_row: Any) -> None:
-    row, out = delay_row
-    row.show_tracks(SUBS_ON, True)
-    row.buttons[1][0].click()  # -0.1 pending
-    row.show_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=5000), True)  # old echo
-    assert row.value.text() == "-0.1 s"
-    with qtbot.waitSignal(row.commandRequested, timeout=2000):
-        pass
-    assert out == [SetSubtitleDelay(-100)]
-    row.show_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=2500), True)
-    assert row.value.text() == "+2.5 s"
-
-
-def test_delay_row_limits_and_disabled_states(qtbot: Any, delay_row: Any) -> None:
-    row, out = delay_row
-    row.show_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=599_500), True)
-    row.buttons[3][0].click()
-    row.buttons[3][0].click()
-    assert row.value_ms == 600_000
-    row.show_tracks(TRACKS, True)  # subtitles turned off while a change is pending
-    assert not row.isEnabled() and row.toolTip() == "Turn subtitles on to adjust the delay"
-    qtbot.wait(600)
-    assert out == []
-    assert row.value.text() == "+0.0 s"
-    row.show_tracks(SUBS_ON, False)  # no device, or a switch running
-    assert not row.isEnabled()
-    row.show_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=-700_000), True)
-    row.buttons[0][0].click()
-    assert row.value_ms == -600_000
-
-
-def test_window_panel_delay_row_reaches_the_core(
+def test_panel_delay_readout_and_adjust_link(
     qtbot: Any,
     core: Core,
     bridge: CoreBridge,
     window: MainWindow,
-    sent: list[Command],
-    clock: Any,
 ) -> None:
-    row = window.now_playing.delay_row
-    push(qtbot, core, bridge, with_tracks(SUBS_ON, state=PlayerState.LOADING))
-    assert row.isEnabled()
-    row.buttons[3][0].click()
-    with qtbot.waitSignal(row.commandRequested, timeout=2000):
-        pass
-    assert sent == [SetSubtitleDelay(1000)]
-    item = bridge.snapshot.queue.current_item_id
-    bridge.memory = UiMemory(SwitchKind.DELAY, item, clock.now, switch_started=True)
-    window._render_player()
-    assert not row.isEnabled()  # "Applying delay..."
-    push(qtbot, core, bridge, with_tracks(SUBS_ON, selected=None))
-    assert not row.isEnabled()
+    npv = window.now_playing
+    npv.setLocale(DOT)
+    push(qtbot, core, bridge, with_tracks(TRACKS))  # subtitles off
+    assert npv.sub_delay_row.isHidden()
+    push(qtbot, core, bridge, with_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=1200)))
+    assert not npv.sub_delay_row.isHidden()
+    assert npv.sub_delay_value.text() == "+1.2 s"
+    npv.adjust_button.click()
+    assert window.subtitle_dialog is not None and window.subtitle_dialog.isVisible()
 
 
 @pytest.mark.parametrize("layout", [NowPlayingLayout.BELOW, NowPlayingLayout.BESIDE])
-def test_delay_row_fits_the_panel(
-    qtbot: Any, themed: Any, make_window: Any, layout: NowPlayingLayout
+def test_delay_readout_fits_the_panel(
+    qtbot: Any, themed: Any, core: Core, bridge: CoreBridge, make_window: Any, layout: Any
 ) -> None:
-    from chromecastplaylist.ui.main_window import PANEL_MIN
+    from chromecastplaylist.ui.main_window import PANEL_DEFAULT, PANEL_MIN
 
     themed(Theme.DARK)
     window = make_window()
+    push(qtbot, core, bridge, with_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=400)))
     window.set_now_playing_layout(layout)
     size = (800, 560) if layout is NowPlayingLayout.BELOW else (1000, 700)
     window.resize(*size)
     qtbot.waitUntil(lambda: window.size().toTuple() == size, timeout=3000)
     qtbot.wait(100)
-    row = window.now_playing.delay_row
     panel = window.panel
+    row = window.now_playing.sub_delay_row
     assert row.isVisible()
-    for widget in (*(b for b, _ in row.buttons), row.value, row.caption):
+    for widget in (window.now_playing.sub_delay_value, window.now_playing.adjust_button):
         rect = QRect(widget.mapTo(panel, QPoint(0, 0)), widget.size())
         assert panel.rect().contains(rect), (layout, widget)
         assert widget.width() >= widget.minimumSizeHint().width()
     if layout is NowPlayingLayout.BELOW:
         assert window.splitter.sizes()[1] >= PANEL_MIN["below"]
     else:
-        assert window.splitter.sizes()[1] <= 340  # the panel did not grow past its default
+        assert window.splitter.sizes()[1] <= PANEL_DEFAULT["beside"]
 
 
 # ---- 9g: step labels follow the locale ----------------------------------------------------------
@@ -2993,10 +2926,12 @@ def test_dialog_built_under_a_comma_default_locale(qtbot: Any) -> None:
         dialog.show_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=-1500))
         assert dialog.delay.text() == "-1,5 s"
         assert dialog.delay_buttons[2][0].text() == "+0,1 s"
-        row = DelayRow()
-        qtbot.addWidget(row)
-        row.show_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=-1500), True)
-        assert row.value.text() == "-1,5 s" and row.buttons[1][0].text() == "-0,1"
+        view = NowPlayingView()
+        qtbot.addWidget(view)
+        view.show_state(
+            with_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=-1500)), UiMemory(), 0.0
+        )
+        assert view.sub_delay_value.text() == "-1,5 s"
     finally:
         QLocale.setDefault(default)
 
@@ -3067,12 +3002,12 @@ def test_details_button_is_tall_enough_for_its_radius(qtbot: Any, themed: Any) -
 
 
 def test_panel_body_scrolls_instead_of_raising_the_minimum(
-    qtbot: Any, themed: Any, make_window: Any
+    qtbot: Any, themed: Any, core: Core, bridge: CoreBridge, make_window: Any
 ) -> None:
-    """With the delay row, Beside at 1000 x 560 with a banner needs more than the panel has:
-    the panel body scrolls (no Tab stop, the panel's own fill shows through)."""
+    """Beside at 1000 x 560 with a banner: panel body scrolls (no Tab stop, transparent)."""
     themed(Theme.DARK)
     window = make_window()
+    push(qtbot, core, bridge, with_tracks(SUBS_ON))
     window.set_now_playing_layout(NowPlayingLayout.BESIDE)
     window.resize(1000, 560)
     window.banner.show_error("cast_timeout", item_id="i1")
@@ -3085,8 +3020,8 @@ def test_panel_body_scrolls_instead_of_raising_the_minimum(
     assert not body.viewport().autoFillBackground()
     assert not window.now_playing.autoFillBackground()
     bar = body.verticalScrollBar()
-    bar.setValue(bar.maximum())  # the delay row can be scrolled into view
-    row = window.now_playing.delay_row
+    bar.setValue(bar.maximum())  # the subtitle delay row can be scrolled into view
+    row = window.now_playing.sub_delay_row
     top = row.mapTo(body.viewport(), QPoint(0, 0)).y()
     assert top >= 0 and top + row.height() <= body.viewport().height()
 
@@ -3119,9 +3054,10 @@ def test_resize_back_and_forth_one_call_each(
     ],
 )
 def test_panel_body_fits_or_scrolls_with_banner(
-    qtbot: Any, make_window: Any, layout: Any, size: tuple[int, int]
+    qtbot: Any, core: Core, bridge: CoreBridge, make_window: Any, layout: Any, size: tuple[int, int]
 ) -> None:
     window = make_window()
+    push(qtbot, core, bridge, with_tracks(SUBS_ON))
     window.set_now_playing_layout(layout)
     window.banner.show_error("cast_timeout", item_id="i1")
     window.resize(*size)
@@ -3132,7 +3068,7 @@ def test_panel_body_fits_or_scrolls_with_banner(
     assert body.horizontalScrollBar().maximum() == 0
     if layout is NowPlayingLayout.BELOW:
         assert body.verticalScrollBar().maximum() == 0  # nothing hidden
-    row = window.now_playing.delay_row
+    row = window.now_playing.sub_delay_row
     body.verticalScrollBar().setValue(body.verticalScrollBar().maximum())
     top = row.mapTo(body.viewport(), QPoint(0, 0)).y()
     assert top >= 0 and top + row.height() <= body.viewport().height()
@@ -3227,10 +3163,10 @@ def _assert_fits_and_stacked(window: Any) -> None:
     npv, body = window.now_playing, window.panel_body
     assert npv.width() <= body.viewport().width(), (npv.width(), body.viewport().width())
     assert body.horizontalScrollBar().maximum() == 0
-    assert npv._row.direction() == QBoxLayout.Direction.TopToBottom  # D1: thumbnail stacked
-    for w in (npv.stop_button, npv.audio_button, npv.subtitles_button):
+    assert npv.is_vertical
+    for w in (npv.collapse_button, npv.badge, npv.why_button):
         r = QRect(w.mapTo(body.viewport(), QPoint(0, 0)), w.size())
-        assert body.viewport().rect().contains(r), w.text()
+        assert body.viewport().rect().contains(r), w
 
 
 @pytest.mark.parametrize("via_below", [False, True])
@@ -3248,7 +3184,7 @@ def test_d1_beside_panel_fits_viewport_and_stacks(
     if via_below:  # and back again
         window.set_now_playing_layout(NowPlayingLayout.BELOW)
         _settle(qtbot, window, (800, 560))
-        assert window.now_playing._row.direction() == QBoxLayout.Direction.LeftToRight
+        assert not window.now_playing.is_vertical
         window.set_now_playing_layout(NowPlayingLayout.BESIDE)
         _settle(qtbot, window, (1000, 700))
         _assert_fits_and_stacked(window)
@@ -3261,19 +3197,18 @@ def test_d2_overlay_800_keeps_delay_row_visible(
     push(qtbot, core, bridge, with_tracks(SUBS_ON))
     window.set_now_playing_layout(NowPlayingLayout.OVERLAY)
     _settle(qtbot, window, (800, 560))
-    window.panel.show()
+    window.toggle_overlay()
     qtbot.wait(100)
     npv, body = window.now_playing, window.panel_body
-    # audio and subtitles share a row; the delay row is not pushed below the fold
-    assert npv._tracks.direction() == QBoxLayout.Direction.LeftToRight
-    row = npv.delay_row
+    assert not npv.is_vertical
+    row = npv.sub_delay_row
     assert row.isVisible()
     top = row.mapTo(body.viewport(), QPoint(0, 0)).y()
     assert top >= 0 and top + row.height() <= body.viewport().height()
 
 
 @pytest.mark.parametrize("layout", [NowPlayingLayout.BELOW, NowPlayingLayout.BESIDE])
-def test_extreme_delay_label_keeps_buttons_in_the_panel(
+def test_extreme_delay_label_keeps_controls_in_the_panel(
     qtbot: Any, core: Any, bridge: Any, make_window: Any, layout: Any, themed: Any
 ) -> None:
     import dataclasses
@@ -3282,19 +3217,15 @@ def test_extreme_delay_label_keeps_buttons_in_the_panel(
     window = make_window()
     window.set_now_playing_layout(layout)
     _settle(qtbot, window, (800, 560) if layout is NowPlayingLayout.BELOW else (1000, 700))
-    row = window.now_playing.delay_row
-    pos = []
+    npv = window.now_playing
     for ms in (0, -600_000, 599_900):
         push(qtbot, core, bridge, with_tracks(dataclasses.replace(SUBS_ON, subtitle_delay_ms=ms)))
         qtbot.wait(50)
-        pos.append([b.x() for b, _ in row.buttons])
-        for w in (*(b for b, _ in row.buttons), row.value, row.caption):
+        for w in (npv.sub_delay_value, npv.adjust_button):
             r = QRect(w.mapTo(window.panel, QPoint(0, 0)), w.size())
             assert window.panel.rect().contains(r), (ms, w)
             assert w.width() >= w.minimumSizeHint().width(), (ms, w)
-    assert row.value.text() in ("+599,9 s", "+599.9 s")
-    # known polish: the + buttons move ~15 px as the label grows (not asserted); they stay inside
-    assert max(pos[1][-1], pos[2][-1]) - pos[0][-1] < 40, pos
+    assert npv.sub_delay_value.text() in ("+599,9 s", "+599.9 s")
 
 
 # ----------------------------------------------------------------------
