@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QCoreApplication, Qt, QThread, QTimer
+from PySide6.QtCore import QCoreApplication, QLockFile, Qt, QThread, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from chromecastplaylist import app as app_mod
@@ -1200,13 +1200,20 @@ def start(self):
             threading.Event().wait(1.0)
             os.kill(os.getpid(), sig)
     threading.Thread(target=send, daemon=True).start()
+if sys.argv[4:] == ["early"]:  # the signal arrives during start, before Qt's loop runs
+    def start(self):
+        os.kill(os.getpid(), sigs[0])
+        real_start(self)
 app_mod.DesktopApp.start = start
 code = app_mod._run_ui()
 print(f"exit={code} stopped={len(stopped)} sigint={signal.getsignal(signal.SIGINT)!r}", flush=True)
+print(f"lock={(app_mod.data_dir() / 'instance.lock').exists()}", flush=True)
 """
 
 
-def _run_child(tmp_path: Path, signals: str, sigint: Any) -> subprocess.CompletedProcess[str]:
+def _run_child(
+    tmp_path: Path, signals: str, sigint: Any, *extra: str
+) -> subprocess.CompletedProcess[str]:
     env = {
         **os.environ,
         "QT_QPA_PLATFORM": "offscreen",
@@ -1220,7 +1227,7 @@ def _run_child(tmp_path: Path, signals: str, sigint: Any) -> subprocess.Complete
         signal.signal(signal.SIGINT, sigint)  # pytest in a background job passes SIG_IGN on
 
     return subprocess.run(
-        [sys.executable, "-c", CHILD, str(TESTS), str(tmp_path), signals],
+        [sys.executable, "-c", CHILD, str(TESTS), str(tmp_path), signals, *extra],
         env=env,
         capture_output=True,
         text=True,
@@ -1235,10 +1242,18 @@ def _run_child(tmp_path: Path, signals: str, sigint: Any) -> subprocess.Complete
 def test_signal_quits_through_the_normal_shutdown(tmp_path: Path, name: str, sig: str) -> None:
     result = _run_child(tmp_path, sig, signal.SIG_DFL)
     assert result.returncode == 0, result.stderr[-2000:]
-    assert "exit=0 stopped=1" in result.stdout
+    assert "exit=0 stopped=1" in result.stdout and "lock=False" in result.stdout
     assert f"{name} received, quitting" in result.stderr
     assert "core stopped" in result.stderr
     assert "default_int_handler" in result.stdout  # the handler is put back after the loop
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_sigterm_during_start_quits_and_releases_the_lock(tmp_path: Path) -> None:
+    result = _run_child(tmp_path, "SIGTERM", signal.SIG_DFL, "early")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "SIGTERM received, quitting" in result.stderr
+    assert "exit=0 stopped=1" in result.stdout and "lock=False" in result.stdout
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
@@ -1297,21 +1312,24 @@ def plain_service(tmp_path: Path) -> Iterator[CoreService]:
     svc.shutdown()
 
 
-def test_lock_of_a_killed_process_is_taken_over(qapp: QApplication, tmp_path: Path) -> None:
+def _hold_lock(lock: Path) -> subprocess.Popen[str]:
+    """A child that holds ``lock`` like the app does, but has no single-instance socket."""
     code = (
         "import sys,time;from PySide6.QtCore import QLockFile;"
         "l=QLockFile(sys.argv[1]);l.setStaleLockTime(0);assert l.tryLock(0);"
         "print('held',flush=True);time.sleep(60)"
     )
-    p = subprocess.Popen(
-        [sys.executable, "-c", code, str(tmp_path / "instance.lock")],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
+    p = subprocess.Popen([sys.executable, "-c", code, str(lock)], stdout=subprocess.PIPE, text=True)
+    assert p.stdout is not None and p.stdout.readline().strip() == "held"
+    return p
+
+
+def test_lock_of_a_killed_process_is_taken_over(qapp: QApplication, tmp_path: Path) -> None:
+    p = _hold_lock(tmp_path / "instance.lock")
     try:
-        assert p.stdout is not None and p.stdout.readline().strip() == "held"
         first = SingleInstance(tmp_path)
-        assert not first.acquire()  # live holder: refused
+        assert not first.acquire()  # live holder: refused even without an answer (native lock)
+        assert (tmp_path / "instance.lock").exists()
         p.kill()
         p.wait()
         second = SingleInstance(tmp_path)
@@ -1320,6 +1338,73 @@ def test_lock_of_a_killed_process_is_taken_over(qapp: QApplication, tmp_path: Pa
     finally:
         p.kill()
         p.wait()
+
+
+def test_lock_with_a_reused_live_pid_and_no_answer_is_taken_over(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """M11.35: in Flatpak the dead holder's PID is alive again (another process), so Qt keeps
+    the lock; no socket answers, so the lock is removed and taken."""
+    lock = tmp_path / "instance.lock"
+    p = _hold_lock(lock)
+    p.kill()
+    p.wait()
+    lines = lock.read_text().split("\n")
+    lines[0] = str(os.getpid())  # a live process that is not the app
+    lock.write_text("\n".join(lines))
+    probe = QLockFile(str(lock))
+    probe.setStaleLockTime(0)
+    assert not probe.tryLock(0)  # Qt alone sees a live holder
+    one = SingleInstance(tmp_path)
+    assert one.acquire()
+    two = SingleInstance(tmp_path)
+    assert not two.acquire()  # the taken-over lock holds; ``one`` answers
+    one.release()
+    assert not lock.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX processes")
+def test_lock_naming_a_live_foreign_process_is_taken_over(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """The lock names a live process that is not the app at all (``sleep``), with the app's
+    executable name, as after a PID reuse: no answer, so the lock is taken."""
+    lock = tmp_path / "instance.lock"
+    other = subprocess.Popen(["sleep", "60"])
+    try:
+        lock.write_text(f"{other.pid}\n{Path(sys.executable).name}\n{os.uname().nodename}\n")
+        one = SingleInstance(tmp_path)
+        assert one.acquire()
+        one.release()
+        assert not lock.exists()
+    finally:
+        other.kill()
+        other.wait()
+
+
+@pytest.mark.parametrize("content", [b"", b"not a pid\n", b"-5\nx\ny\n", bytes(range(256))])
+def test_lock_with_garbage_content_does_not_block(
+    qapp: QApplication, tmp_path: Path, content: bytes
+) -> None:
+    (tmp_path / "instance.lock").write_bytes(content)
+    one = SingleInstance(tmp_path)
+    assert one.acquire()
+    one.release()
+
+
+def test_silent_holder_in_the_same_process_still_blocks(qapp: QApplication, tmp_path: Path) -> None:
+    """A live holder whose socket is gone keeps its native lock, so no takeover happens."""
+    one = SingleInstance(tmp_path)
+    assert one.acquire()
+    one._server.close()  # type: ignore[union-attr]
+    one._server = None
+    two = SingleInstance(tmp_path)
+    try:
+        assert not two.acquire()
+        assert (tmp_path / "instance.lock").exists()
+    finally:
+        one.release()
+    assert not (tmp_path / "instance.lock").exists()
 
 
 def test_closing_a_dialog_does_not_quit(

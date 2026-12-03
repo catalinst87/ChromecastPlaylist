@@ -24,7 +24,7 @@ from collections.abc import Callable
 from types import FrameType
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSocketNotifier, Qt
+from PySide6.QtCore import QSocketNotifier, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -104,15 +104,15 @@ def _run_ui() -> int:
         log.info("already running; asked that instance to show its window")
         return EXIT_OK
     try:
-        desktop = DesktopApp(app, make_service(), media_keys=sys.platform in ("linux", "win32"))
-        try:
-            desktop.start()
-            instance.activated.connect(desktop.activate)
-            log.info("main window shown")
-            with QuitOnSignals(app):
+        with QuitOnSignals(app):  # from here a SIGTERM during start also ends in release()
+            desktop = DesktopApp(app, make_service(), media_keys=sys.platform in ("linux", "win32"))
+            try:
+                desktop.start()
+                instance.activated.connect(desktop.activate)
+                log.info("main window shown")
                 return app.exec()
-        finally:
-            desktop.stop()
+            finally:
+                desktop.stop()
     except ChromecastPlaylistError as exc:
         log.error("start failed: %s", exc.code)
         QMessageBox.critical(None, "ChromecastPlaylist", user_text(exc.code))
@@ -266,7 +266,8 @@ class DesktopApp:
 
 
 class QuitOnSignals:
-    """While active, SIGINT and SIGTERM call ``app.quit()`` (the path of closing the window).
+    """While active, SIGINT and SIGTERM call ``app.quit()`` (the path of closing the window); a
+    signal that arrives before ``app.exec()`` quits the loop as soon as it starts.
 
     Qt's event loop runs no Python code while idle, so a Python signal handler would wait for the
     next event: ``signal.set_wakeup_fd`` writes a byte to a socket that a ``QSocketNotifier``
@@ -311,7 +312,7 @@ class QuitOnSignals:
 
     def _on_signal(self, signum: int, _frame: FrameType | None) -> None:
         log.info("%s received, quitting", signal.Signals(signum).name)
-        self._app.quit()
+        QTimer.singleShot(0, self._app.quit)  # posted: quit() before exec() would be ignored
 
     def _drain(self) -> None:
         """Empty the socket; the Python handler runs when control comes back to Python."""

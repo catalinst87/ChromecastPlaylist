@@ -2,6 +2,12 @@
 
 The lock (``QLockFile``) is race-free and goes stale when its process died, so a crash never
 blocks the next start. The socket only carries "a second launch happened"; no data is read.
+
+Inside Flatpak the app runs in its own PID namespace, so a dead holder's PID (often 2) is alive
+again as the new instance and Qt cannot see the lock is stale. A held lock whose socket gives no
+answer is therefore removed and taken once more; the removal still fails while a live holder
+keeps its native file lock, so two live instances cannot both run. Flatpak shares ``/tmp`` (where
+the socket lives) between instances of the same app, so a live sandboxed instance does answer.
 """
 
 import hashlib
@@ -30,8 +36,12 @@ class SingleInstance(QObject):
     def acquire(self) -> bool:
         """True: this is the only instance. False: another one runs (it was asked to show)."""
         if not self._lock.tryLock(0):
-            self._notify()
-            return False
+            if self._notify():
+                return False
+            # no answer: a dead holder whose PID was reused (Flatpak PID namespace)
+            if not (self._lock.removeStaleLockFile() and self._lock.tryLock(0)):
+                return False
+            log.info("took over a stale instance lock")
         QLocalServer.removeServer(self.name)  # a socket left by a crashed instance
         server = QLocalServer(self)
         server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
@@ -47,13 +57,15 @@ class SingleInstance(QObject):
             self._server = None
         self._lock.unlock()
 
-    def _notify(self) -> None:
+    def _notify(self) -> bool:
+        """Ask the lock holder to show itself; False when nothing answered."""
         socket = QLocalSocket()
         socket.connectToServer(self.name)
         if socket.waitForConnected(CONNECT_MS):
             socket.disconnectFromServer()
-        else:
-            log.warning("another instance holds the lock but did not answer")
+            return True
+        log.warning("another instance holds the lock but did not answer")
+        return False
 
     def _on_connection(self) -> None:
         server = self._server
