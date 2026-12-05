@@ -1,4 +1,6 @@
-"""M11.23 glass backdrop, shadow, surface and combo helpers (docs/design/desktop-glass-m11.23.md).
+"""M11.23 glass backdrop, shadow, surface and combo helpers.
+
+Spec: the M11.23 desktop glass design.
 
 Pure Qt painting and lightweight widget helpers: no live backdrop blur, no WebEngine, no core
 logic. Cached mesh and shadow pixmaps keep hover and scrolling inexpensive while refreshing cleanly

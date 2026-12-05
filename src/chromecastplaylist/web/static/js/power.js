@@ -2,6 +2,7 @@
 // header #power-btn, #power-popover, #more-menu Computer section, #power-armed-banner,
 // #power-countdown-dialog, #power-confirm-dialog, and milestone screen-reader announcements.
 
+import { leaveSheetEntry } from "./dom.js";
 import { S } from "./strings.js";
 
 const $ = (id) => document.getElementById(id);
@@ -269,7 +270,7 @@ export function createPower({ store, send, syncWrites, closeMore }) {
   });
   confirmDialog.addEventListener("close", () => {
     confirmDialog.removeAttribute("aria-modal");
-    if (history.state?.sheet === "power-confirm") history.back();
+    leaveSheetEntry("power-confirm");
     if (confirmTrigger?.isConnected) confirmTrigger.focus();
     confirmTrigger = null;
   });

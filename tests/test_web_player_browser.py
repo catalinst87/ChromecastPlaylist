@@ -883,7 +883,7 @@ def test_tester_server_text_is_never_html(page: Page, server: LiveServer) -> Non
 
 
 # ==== merged from test_web_m722_browser.py ==============================
-# M7.22: web UI polish round (docs/design/web-ui-m7.22-final.md) in a real browser (``-m web``).
+# M7.22: web UI polish round in a real browser (``-m web``).
 #
 # Covers the live row progress line on position ticks (the bug, section 4), the two-line rows with
 # the watched disc (3), the header title on its own line (2), the volume level readout and its

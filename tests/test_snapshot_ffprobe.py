@@ -460,7 +460,7 @@ def test_cp1252_fixture_detection_is_known_to_be_unreliable() -> None:
     The fixture is correct: it decodes to the original text as cp1252. charset-normalizer 3.5.2
     picks cp1257 and yields mojibake; other versions may get it right. Either way the answer
     must be a single-byte legacy encoding, which is the case the M3.1.2 charset logic must
-    handle with a cp1252 preference or a language hint (docs/decisions.md).
+    handle with a cp1252 preference or a language hint.
     """
     from charset_normalizer import from_bytes
 

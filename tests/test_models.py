@@ -544,8 +544,8 @@ def test_d1_large_but_representable_integers_still_load() -> None:
 # Independent tester checks for M1.1 (models, capability profiles, selection).
 #
 # Facts are written here from Google's "Supported Media" page (fetched 2026-11-15) and from
-# docs/spikes/m0-cast-findings.md section 8, not copied from the profile code. Tests marked
-# ``xfail(strict=True)`` documented defects reported in docs/handoffs/028-M1.1-tester.md; the
+# the M0 device spike findings, not copied from the profile code. Tests marked
+# ``xfail(strict=True)`` documented defects reported by the M1.1 tester; the
 # markers were removed in fix round 1 once the defects were fixed.
 
 ALL_MODEL_CLASSES: list[Any] = [
@@ -874,7 +874,7 @@ def test_plan_valid_shapes_round_trip() -> None:
 
 
 # ----------------------------------------------------------------------
-# Tester re-check of M1.1 after fix round 1 (docs/handoffs/030-M1.1-tester.md).
+# Tester re-check of M1.1 after fix round 1.
 #
 # Independent attacks on the D1-D4 fixes, the new ``video_codec_fits_container`` and
 # ``VideoLimit.fits_trusted``, and the Gen1/2-equivalent default ``GROUP`` profile.

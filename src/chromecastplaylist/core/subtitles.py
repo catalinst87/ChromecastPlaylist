@@ -13,7 +13,8 @@ A ``.sub`` file with a ``.idx`` next to it is a
 VobSub bitmap track and is not offered (burn-in only, M3.5). :func:`manual_subtitle` takes any file
 the user picks and reads tags the same way from its own name.
 
-Decoding (:func:`decode_subtitle_bytes`) follows the 2026-11-15 decision in ``docs/decisions.md``:
+Decoding (:func:`decode_subtitle_bytes`) follows the 2026-11-15 project
+decision:
 
 1. a BOM (UTF-32, UTF-16, UTF-8) decides;
 2. otherwise strict UTF-8;

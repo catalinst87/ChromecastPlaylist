@@ -1,6 +1,6 @@
 # ruff: noqa: E501, F811
 """M7.15: tracks sheet, switching states, "Why transcoding?" sheet, Settings view and error
-toasts in a real browser (``-m web``; docs/design/web-ui.md 5.6, 5.8-5.11, 8.1).
+toasts in a real browser (``-m web``).
 
 Reuses the live listener of the M7.11 tests (``LiveServer``: the real web app over a streaming
 fake core that records commands). The pure helpers of tracks.js, settings.js, keys.js and
@@ -1175,3 +1175,67 @@ def test_layout_no_overflow_and_targets(
             )
         )
         assert small_about == [], small_about
+
+
+def test_route_change_right_after_a_sheet_closes_is_kept(page: Page, server: LiveServer) -> None:
+    # BF5: the close handler's history.back() lands after a route change made at once and undid it
+    start(page, server)
+    if page.locator("#player-handle").is_visible():
+        page.click("#player-handle")
+    page.click("#p-subtitles")
+    expect(page.locator("#tracks-sheet")).to_be_visible()
+    # Navigate in the same task as the sheet's close handler, so before its history step lands
+    page.evaluate(
+        """() => {
+            const d = document.getElementById('tracks-sheet');
+            d.addEventListener('close', () => { location.hash = '#/settings'; }, { once: true });
+            d.close();
+        }"""
+    )
+    expect(page.locator("#view-settings")).to_be_visible()
+    expect(page.locator("#tracks-sheet")).to_be_hidden()
+    assert page.evaluate("location.hash") == "#/settings"
+    page.go_back()  # one Back returns to the view under the sheet, no stale sheet entry between
+    expect(page.locator("#view-playlist")).to_be_visible()
+    assert page.evaluate("[location.hash, history.state]") == ["#/", None]
+
+
+@pytest.mark.parametrize(
+    ("dialog", "opener"),
+    [
+        ("device-sheet", "#device-card"),
+        ("keys-sheet", "?"),
+        ("power-confirm-dialog", "#power-now-btn"),
+    ],
+)
+def test_route_change_right_after_other_sheets_close_is_kept(
+    page: Page, server: LiveServer, dialog: str, opener: str
+) -> None:
+    # BF5: the devices, keys and power-confirm close handlers share dom.leaveSheetEntry
+    page.set_viewport_size({"width": 360, "height": 740})  # the device list is a sheet below lg
+    power = e.PowerState(
+        can_shutdown=True, shutdown_after_current=False, countdown_remaining_s=None
+    )
+    start(page, server, dataclasses.replace(snap(), power=power))
+    if opener == "?":
+        page.evaluate("document.activeElement?.blur()")
+        page.keyboard.press("?")
+    else:
+        if opener == "#power-now-btn":
+            page.click("#power-btn")
+        page.click(opener)
+    expect(page.locator(f"#{dialog}")).to_be_visible()
+    page.evaluate(
+        """(id) => {
+            const d = document.getElementById(id);
+            d.addEventListener('close', () => { location.hash = '#/settings'; }, { once: true });
+            d.close();
+        }""",
+        dialog,
+    )
+    expect(page.locator("#view-settings")).to_be_visible()
+    expect(page.locator(f"#{dialog}")).to_be_hidden()
+    page.wait_for_function("location.hash === '#/settings' && history.state === null")
+    page.go_back()
+    expect(page.locator("#view-playlist")).to_be_visible()
+    assert page.evaluate("[location.hash, history.state]") == ["#/", None]

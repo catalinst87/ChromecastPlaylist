@@ -18,7 +18,7 @@ Trust rule (project rule: unverified means "do not direct-play"). A stream is co
 limits whose evidence is not ``ASSUMED`` (``VideoLimit.fits_trusted``, ``ContainerLimit.evidence``,
 ``AudioLimit.evidence``). A file that fits only through an assumed entry is re-encoded.
 
-Decisions recorded in ``docs/decisions.md`` (M1.3): ``.mov`` is never sent as it is (remux to MP4);
+Decisions (M1.3): ``.mov`` is never sent as it is (remux to MP4);
 the video stream played is the largest one; the audio stream is the chosen one, else the default,
 else the first; a file with more than one video or audio stream is rewritten with an explicit
 selection; embedded subtitle streams do not block direct play (subtitles reach the device as

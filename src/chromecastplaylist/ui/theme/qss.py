@@ -1,4 +1,6 @@
-"""Base style sheet built from the tokens (spec: docs/design/desktop-ui.md, sections 7 and 11.1).
+"""Base style sheet built from the tokens.
+
+Spec: the desktop UI design (tokens and theming).
 
 No Qt import. Widgets opt into styles through object names and dynamic properties (the
 vocabulary is listed in the spec, section 11.1); everything else gets the base look. Custom

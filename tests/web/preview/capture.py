@@ -1,4 +1,4 @@
-"""Screenshot matrix of the style preview (M11.13, docs/design/web-ui.md 2).
+"""Screenshot matrix of the style preview (M11.13).
 
 Run: uv run python tests/web/preview/capture.py
 Writes tests/web/screens/m1113-<variant>-<width>-<scheme>[-full].png (git-ignored) and prints,

@@ -3,8 +3,8 @@
 #   $env:FFMPEG_DIR = "C:\path\to\ffmpeg\bin"     # holds ffmpeg.exe, ffprobe.exe and a licence file
 #   uv run --with pyinstaller pyinstaller --noconfirm packaging/windows/chromecastplaylist.spec
 #
-# One-folder build, never one-file: the Qt/PySide6 DLLs stay separate, replaceable files (LGPL,
-# docs/decisions.md). Output: dist/ChromecastPlaylist/ with two programs sharing one bundle:
+# One-folder build, never one-file: the Qt/PySide6 DLLs stay separate, replaceable files (LGPL:
+# users can swap them). Output: dist/ChromecastPlaylist/ with two programs sharing one bundle:
 #   ChromecastPlaylist.exe      the desktop app (no console window)
 #   chromecastplaylist-cli.exe  the command line (cast, serve, probe, ...), with a console
 # ffmpeg.exe and ffprobe.exe go to _internal/ffmpeg/; rth_bundled_ffmpeg.py puts that folder first

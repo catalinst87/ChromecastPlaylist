@@ -1,4 +1,6 @@
-"""Theme of the desktop UI: tokens -> QPalette + QSS (spec: docs/design/desktop-ui.md, 7 and 11.1).
+"""Theme of the desktop UI: tokens -> QPalette + QSS.
+
+Spec: the desktop UI design (tokens and theming).
 
 ``apply_theme(app, setting, style)`` is the one entry point the app calls at start and whenever
 the ``theme`` / ``ui_style`` settings or the system colour scheme change. Custom-painted widgets

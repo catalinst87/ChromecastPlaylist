@@ -5,7 +5,7 @@
 keeps no clock; the controller (M4.3) owns it on the actor loop, calls :meth:`begin_load` right
 before ``CastAdapter.load`` and :meth:`feed` for every adapter event.
 
-Which status belongs to the current load (Gen1 spike, docs/spikes/m0-cast-findings.md section 6):
+Which status belongs to the current load (Gen1 device spike, M0):
 
 * every load gets a new generation; a load's media session is *adopted* from the first status
   with a session id not seen before and the load's own URL as ``content_id`` (each load has a new

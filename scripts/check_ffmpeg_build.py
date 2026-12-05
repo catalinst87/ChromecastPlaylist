@@ -2,7 +2,7 @@
 
     python scripts/check_ffmpeg_build.py [--ffmpeg PATH] [--ffprobe PATH]
 
-Checks (docs/decisions.md, M9.2.1):
+Checks (M9.2.1):
 - both tools run and report a version not older than ``MIN_FFMPEG_VERSION``;
 - the ``subtitles`` filter (libass: text subtitle burn-in);
 - the ``zscale`` filter (libzimg: HDR to SDR tone mapping);

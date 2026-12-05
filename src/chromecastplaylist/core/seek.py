@@ -10,7 +10,7 @@ So every seek, and every start at an offset (resume, M5.3), kills the job, start
 The offset is measured, not assumed. ``-ss`` puts output time 0 at the target, but a copied
 stream starts at the keyframe before it (an audio copy in a video transcode too), at negative
 timestamps, and a Gen1 starts its clock at the earliest packet of the output, not at 0 (M2.6
-device round, docs/spikes/m2-growing-file-findings.md section 7). So once the first fragment
+device round). So once the first fragment
 exists, the stream reads the earliest packet time ``p`` (<= 0) of the output and sets the offset
 to ``target + p``. Until then (about one fragment) and for the live pipe, which cannot be read
 back, the offset is the target. :meth:`RestartingStream.measured_offset` waits for the measurement,

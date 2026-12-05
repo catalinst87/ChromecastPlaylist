@@ -18,7 +18,7 @@ import {
   startSwitching,
 } from "./derived.js";
 import { createDevicePanel, renderDeviceCard } from "./devices.js";
-import { applyWrite, el, icon } from "./dom.js";
+import { applyWrite, el, icon, leaveSheetEntry } from "./dom.js";
 import { shortcut } from "./keys.js";
 import { createLibrary } from "./library.js";
 import { createPlayer } from "./player.js";
@@ -583,7 +583,7 @@ function openDevices() {
 }
 
 function onSheetClosed() {
-  if (history.state?.sheet === "devices") history.back();
+  leaveSheetEntry("devices");
   $("device-card").focus();
 }
 
@@ -696,7 +696,7 @@ function wire() {
     if (ev.target === $("keys-sheet")) $("keys-sheet").close(); // the backdrop
   });
   $("keys-sheet").addEventListener("close", () => {
-    if (history.state?.sheet === "keys") history.back();
+    leaveSheetEntry("keys");
     if (keysTrigger?.isConnected) keysTrigger.focus();
     keysTrigger = null;
   });

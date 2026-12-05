@@ -1,4 +1,4 @@
-/* Base styles of the web UI (spec: docs/design/web-ui.md, sections 2, 5 and 10).
+/* Base styles of the web UI (spec: the web UI design).
  * Needs tokens.css first. Element defaults, the backdrop mesh, the four materials and the shared
  * primitives every component uses: buttons, icon buttons, fields, switch, segmented control,
  * cards, slider, badges, menus, banners, toasts. Component layout (rows, sheet, seek bar logic,

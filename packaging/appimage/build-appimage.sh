@@ -2,7 +2,7 @@
 # Build dist/ChromecastPlaylist-<version>-x86_64.AppImage (M9.4.1). Run from anywhere:
 #   packaging/appimage/build-appimage.sh
 # Needs: uv, curl, sha256sum, network. ffmpeg is NOT bundled; the AppImage runs the host ffmpeg
-# (docs/decisions.md, packaging/docs/linux.md).
+# (packaging/docs/linux.md).
 #
 # Steps: build the wheel; unpack a relocatable CPython AppImage (python-appimage project,
 # manylinux_2_28, the glibc floor of the PySide6 wheels); pip-install the wheel into it; add the

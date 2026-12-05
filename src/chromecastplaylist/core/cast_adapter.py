@@ -1,8 +1,8 @@
 """The only module that imports pychromecast (and zeroconf).
 
 Everything else talks to a device through the :class:`CastAdapter` protocol and to discovery through
-:class:`DeviceDiscovery`; tests use fakes. Findings behind the choices are in
-``docs/spikes/m0-cast-findings.md`` and ``docs/decisions.md`` (Cast adapter rules).
+:class:`DeviceDiscovery`; tests use fakes. The choices follow what a Chromecast Gen1 did in the
+M0 device spike.
 
 Threads. pychromecast is blocking and calls back on its own threads. The adapter therefore runs
 every blocking call in the loop's default executor and turns every callback into an immutable event

@@ -85,3 +85,25 @@ export const MODE_UI = {
   audio_transcode: ["badge--audio", "audio-lines"],
   video_transcode: ["badge--transcode", "cpu"],
 };
+
+/**
+ * Drop the history entry a sheet pushed when it opened (Back closes the sheet first, web-ui.md 4).
+ * history.back() lands later; a route change made before it lands (for example a tap on a tab or
+ * a typed URL right after the close) is undone by that back, so it is set again once the back has
+ * landed on the entry under the sheet.
+ */
+export function leaveSheetEntry(id) {
+  if (history.state?.sheet !== id) return;
+  const under = location.hash;
+  let lost = null;
+  const onPop = () => {
+    if (location.hash !== under) {
+      lost = location.hash;
+      return;
+    }
+    window.removeEventListener("popstate", onPop);
+    if (lost !== null) location.hash = lost;
+  };
+  window.addEventListener("popstate", onPop);
+  history.back();
+}

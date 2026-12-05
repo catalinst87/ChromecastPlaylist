@@ -24,7 +24,7 @@ import {
   upNext,
 } from "./derived.js";
 import { request } from "./api.js";
-import { MODE_UI, applyWrite, el, icon, setDisabled, setIcon, setLabel, syncList } from "./dom.js";
+import { MODE_UI, applyWrite, el, icon, leaveSheetEntry, setDisabled, setIcon, setLabel, syncList } from "./dom.js";
 import { formatTime } from "./format.js";
 import { S } from "./strings.js";
 
@@ -63,7 +63,7 @@ export function createSheet(id, title, role = null) {
     if (ev.target === dialog) dialog.close(); // the backdrop
   });
   dialog.addEventListener("close", () => {
-    if (history.state?.sheet === id) history.back();
+    leaveSheetEntry(id);
     if (trigger?.isConnected) trigger.focus();
   });
   window.addEventListener("popstate", () => {

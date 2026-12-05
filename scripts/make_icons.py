@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the application icon rasters from the designer's SVGs in ``assets/icon/`` (M9.7).
 
-Sources and size rules: ``docs/design/app-icon.md`` sections 3-6. Writes (all committed):
+Size rules follow the M9.7 icon design. Writes (all committed):
 
   src/chromecastplaylist/ui/theme/app-icon/
     app-{16,24,32,48,64,128,256,512,1024}.png   window/taskbar icon (small variant below 48)

@@ -18,6 +18,7 @@ _REPO_PATH = re.compile(
     r"(?<![\w/.~-])(?:docs|packaging|scripts|src|data|tests|assets|\.github)/[\w./-]*[\w/]"
 )
 _INLINE = re.compile(r"`([^`\n]+)`")
+_UV_RUN = re.compile(r"^uv run (?:--[\w-]+ )*")  # `uv run --locked --no-dev chromecastplaylist`
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 _DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
 
@@ -42,6 +43,13 @@ def _code_lines(text: str) -> list[str]:
     ]
 
 
+def _subcommand_rows(text: str) -> list[str]:
+    """First-column code spans of the README's "| Subcommand | Purpose |" table."""
+    table = re.search(r"^\| Subcommand \|.*?(?=^[^|])", text, flags=re.MULTILINE | re.DOTALL)
+    rows = table.group(0).splitlines()[2:] if table else []
+    return [m.group(1) for row in rows if (m := re.match(r"\| `([^`\n]+)` \|", row))]
+
+
 @pytest.mark.parametrize("doc", DOCS, ids=lambda p: p.name)
 def test_named_repo_paths_exist(doc: Path) -> None:
     text = _text(doc).replace("\\", "/")  # Windows command lines name the same files
@@ -56,8 +64,10 @@ def test_cli_commands_and_options_match_the_parser(doc: Path) -> None:
     main, subs = _subcommands()
     every_option = {o for p in (main, *subs.values()) for a in p._actions for o in a.option_strings}
     checked = 0
-    for line in _code_lines(_text(doc)):
-        line = line.strip().removeprefix("uv run ")
+    text = _text(doc)
+    rows = [f"chromecastplaylist {row}" for row in _subcommand_rows(text)]
+    for line in _code_lines(text) + rows:
+        line = _UV_RUN.sub("", line.strip())
         if line.split(" ", 1)[0] == "chromecastplaylist":
             words = shlex.split(line.split("#", 1)[0])
             assert words[0] == "chromecastplaylist", line
@@ -81,7 +91,8 @@ def test_cli_commands_and_options_match_the_parser(doc: Path) -> None:
 def test_readme_covers_every_subcommand() -> None:
     text = _text(ROOT / "README.md")
     _, subs = _subcommands()
-    assert [c for c in subs if f"`chromecastplaylist {c}" not in text] == []
+    listed = {row.split()[0] for row in _subcommand_rows(text)}
+    assert [c for c in subs if c not in listed and f"`chromecastplaylist {c}" not in text] == []
 
 
 @pytest.mark.parametrize("doc", DOCS, ids=lambda p: p.name)

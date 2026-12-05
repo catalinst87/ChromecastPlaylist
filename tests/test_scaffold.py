@@ -281,21 +281,32 @@ def test_cli_writes_log_under_xdg_state_dir(tmp_path: Path) -> None:
 
 
 def _text_files(root: Path = ROOT) -> list[Path]:
-    return [p for p in repo_files(root) if p.suffix not in {".pyc", ".lock"}]
+    """The app repository's files: git's tracked and not-ignored files in a git work tree (files
+    git excludes are not part of the app), every file elsewhere (a source archive)."""
+    files: list[Path] | None = None
+    if (root / ".git").exists():
+        try:
+            listed = subprocess.run(
+                ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                cwd=root,
+                capture_output=True,
+                check=True,
+                timeout=60,
+            ).stdout.decode()
+            files = [root / rel for rel in listed.split("\0") if rel]
+        except (OSError, subprocess.SubprocessError):
+            files = None
+    if files is None:
+        files = list(repo_files(root))
+    return [p for p in files if p.is_file() and p.suffix not in {".pyc", ".lock"}]
 
 
-_OLD_NAME_ALLOWED = (
-    "docs/chromecast-player-build-plan.md",
-    "docs/handoffs/",
-    "docs/implementation-plan.md",  # M11.1 task text describes the rename
-    "docs/decisions.md",  # rename decision entry
-    "tests/test_scaffold.py",  # this file names the old name on purpose
-)
+_OLD_NAME_ALLOWED = ("tests/test_scaffold.py",)  # this file names the old name on purpose
 
 
-def _old_name_offenders(root: Path = ROOT) -> list[str]:
+def _old_name_offenders(root: Path = ROOT, files: list[Path] | None = None) -> list[str]:
     offenders: list[str] = []
-    for path in _text_files(root):
+    for path in _text_files(root) if files is None else files:
         rel = path.relative_to(root).as_posix()
         if rel.startswith(_OLD_NAME_ALLOWED):
             continue
@@ -339,34 +350,13 @@ def test_no_stale_old_package_dir_or_half_renamed_words() -> None:
     assert (ROOT / "src" / "chromecastplaylist" / "__init__.py").is_file()
     for path in _text_files():
         rel = path.relative_to(ROOT).as_posix()
-        if rel in {"tests/test_scaffold.py"} or rel.startswith("docs/handoffs/"):
+        if rel == "tests/test_scaffold.py":
             continue
         try:
             text = path.read_text(encoding="utf-8").lower()
         except UnicodeDecodeError:
             continue
         assert "playlistplaylist" not in text, rel
-
-
-def test_agent_skills_resolve_to_existing_skill_dirs() -> None:
-    agents = ROOT / ".claude" / "agents"
-    if not agents.is_dir():
-        pytest.skip("no .claude/agents")
-    skills_root = ROOT / ".claude" / "skills"
-    checked = 0
-    for agent in sorted(agents.glob("*.md")):
-        text = agent.read_text(encoding="utf-8")
-        frontmatter = text.split("---")[1]
-        match = re.search(r"^skills:\s*\n((?:\s+-\s+\S+\n?)+)", frontmatter, re.MULTILINE)
-        assert match, f"{agent.name} has no skills list"
-        for skill in re.findall(r"-\s+(\S+)", match.group(1)):
-            if ":" in skill:  # plugin skill (plugin:skill), not a folder in this repo
-                continue
-            skill_md = skills_root / skill / "SKILL.md"
-            assert skill_md.is_file(), f"{agent.name}: skill {skill} missing"
-            assert re.search(rf"^name:\s*{re.escape(skill)}\s*$", skill_md.read_text("utf-8"), re.M)
-            checked += 1
-    assert checked >= 3
 
 
 # ----------------------------------------------------------------------

@@ -941,7 +941,7 @@ def _words(text: str) -> list[str]:
 
 
 def test_wire_tags_are_stable() -> None:
-    """Changing a tag breaks every deployed client; log it in docs/decisions.md first."""
+    """Changing a tag breaks every deployed client; record it in its feature/bugfix item first."""
     assert sorted(c.COMMANDS) == sorted(
         _words(
             "play pause stop seek next previous set_volume set_muted select_device load_files "

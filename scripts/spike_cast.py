@@ -15,8 +15,7 @@ Usage:
   spike_cast.py takeover                 another sender takes the receiver (M0.3.3)
   spike_cast.py watch --seconds 120      play and log every event (use with a phone/remote)
   spike_cast.py ac3 | mkv | growing      probes (M0.3.4)
-  spike_cast.py growing2 --source S --mode M --producer P   M2.1 growing-file trial (see
-                                         docs/spikes/m2-growing-file-findings.md)
+  spike_cast.py growing2 --source S --mode M --producer P   M2.1 growing-file trial
   spike_cast.py growing5 --case start|abort|live   M2.5: the product growing server and
                                          start_growing on the device
   spike_cast.py seek6 --case seek|rapid  M2.6: the product RestartingStream (seek by restart)

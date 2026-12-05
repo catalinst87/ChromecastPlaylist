@@ -1,4 +1,4 @@
-/* Components of the web remote (docs/design/web-ui.md 3-6). Needs tokens.css and base.css.
+/* Components of the web remote (spec: the web UI design). Needs tokens.css and base.css.
  * Tokens only (no hex), and no new backdrop-filter: floating chrome uses the base materials. */
 
 /* ---- Login (5.12) ------------------------------------------------------------------------- */

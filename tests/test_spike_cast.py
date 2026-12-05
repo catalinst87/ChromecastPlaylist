@@ -17,9 +17,8 @@ import socket
 import struct
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
 
 import pysubs2
 import pytest
@@ -440,23 +439,6 @@ def test_limits_includes_the_mp3_in_mkv_clip() -> None:
     assert picked == ["container_mkv_mp3.mkv"]
 
 
-def test_mp3_mkv_log_is_a_single_sanitised_playing_run() -> None:
-    import json
-
-    root = Path(__file__).resolve().parent.parent
-    log = root / "docs" / "spikes" / "logs" / "limits_mkv_mp3.log"
-    if not log.exists():
-        pytest.skip("spike logs not present")
-    text = log.read_text(encoding="utf-8")
-    observed = [
-        json.loads(ln.split(" observed ", 1)[1]) for ln in text.splitlines() if " observed " in ln
-    ]
-    assert [o["name"] for o in observed] == ["container_mkv_mp3.mkv"]
-    obs = observed[0]
-    assert obs["verdict"] == "PLAYING" and obs["advanced"] and obs["error_codes"] == []
-    assert "<device-ip>" in text and "<token>" in text
-
-
 # ---- M2.1 growing-file modes (clamp, estlen) and the remux command ---------------------------
 
 
@@ -556,16 +538,6 @@ def test_m21_remux_command_is_the_product_command_plus_a_producer_speed(tmp_path
         assert "frag_keyframe" in argv[argv.index("-movflags") + 1]
     ac3 = sc.m21_remux_command("ffmpeg", "ac3", src, out, "fast")
     assert ac3[ac3.index("-movflags") + 1].endswith("+delay_moov")
-
-
-def test_m21_logs_are_scrubbed() -> None:
-    logs = sorted((Path(__file__).resolve().parent.parent / "docs/spikes/logs").glob("m21_*.log"))
-    if not logs:
-        pytest.skip("spike logs not present")
-    for log in logs:
-        text = log.read_text(encoding="utf-8")
-        assert sc.sanitize_log_text(text) == text, log.name
-        assert "192.168." not in text and "Living Room" not in text, log.name
 
 
 # ---- M2.1 tester: break the new serving modes on loopback ------------------------------------
@@ -739,7 +711,6 @@ def test_tsaac_fragmented_mp4_needs_delay_moov_for_a_filled_audio_config(tmp_pat
 
 
 ROOT = Path(__file__).resolve().parent.parent
-LOG_DIR = ROOT / "docs" / "spikes" / "logs"
 
 # ---- parse_range properties ----------------------------------------------------------------
 
@@ -1080,213 +1051,16 @@ def test_sanitizer_numeric_name_does_not_leak_ip_octets() -> None:
     assert "92." not in out and "68." not in out
 
 
-# ---- committed artefacts carry no identifiers ----------------------------------------------
-
-_LEAK = re.compile(
-    r"\b(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b"
-    r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
-    r"|\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b"
-)
-
-
-@pytest.mark.skipif(not LOG_DIR.exists(), reason="spike logs not present")
-def test_committed_spike_logs_and_findings_carry_no_identifiers() -> None:
-    files = [*sorted(LOG_DIR.glob("*.log")), ROOT / "docs" / "spikes" / "m0-cast-findings.md"]
-    assert len(files) > 3
-    for path in files:
-        text = path.read_text(encoding="utf-8")
-        assert not _LEAK.search(text), path.name
-        assert "/home/" not in text and "/drives/" not in text, path.name
-        for line in text.splitlines():
-            if '"friendly_name"' in line:
-                assert '"friendly_name":"<device-name>"' in line, path.name
-
-
-@pytest.mark.skipif(not LOG_DIR.exists(), reason="spike logs not present")
-def test_committed_spike_logs_have_no_url_token() -> None:
-    for path in LOG_DIR.glob("*.log"):
-        for m in re.finditer(r"http://[^\s\"']+", path.read_text(encoding="utf-8")):
-            url = m.group(0)
-            assert "<token>" in url or not re.search(r"/[A-Za-z0-9_-]{14,}/", url), (path.name, url)
-
-
 # ============================================================================================
 # From test_spike_cast_followup.py
-# Tester checks for the M0.3 follow-up: MP3-in-MKV probe and the recorded `watch` results.
+# Tester checks for the M0.3 follow-up: the MP3-in-MKV probe snapshot and the limits clip list.
 #
-# Pure; nothing here needs a Chromecast. The assertions tie the numbers in findings section 6.1
-# to ``docs/spikes/logs/watch.log`` and make sure the MP3-in-MKV claims are the same everywhere.
+# Pure; nothing here needs a Chromecast. The checks of the recorded device logs and findings are
+# development checks kept outside this repository.
 # ============================================================================================
 
 
-FINDINGS = ROOT / "docs" / "spikes" / "m0-cast-findings.md"
-DECISIONS = ROOT / "docs" / "decisions.md"
-PROTOCOL = (
-    ROOT / ".claude" / "skills" / "chromecaster-developer" / "references" / "cast-protocol.md"
-)
 FFPROBE = ROOT / "tests" / "fixtures" / "ffprobe" / "container_mkv_mp3.json"
-
-LINE = re.compile(r"^\S+ INFO\s+spike: \+\s*([\d.]+)s (\w+)\s+(\{.*\})\s*$")
-
-
-def _doc(path: Path) -> str:
-    """A development document; the published branch leaves these out, so the check skips."""
-    if not path.exists():
-        pytest.skip("development docs not present")
-    return path.read_text(encoding="utf-8")
-
-
-def _records(name: str) -> list[tuple[float, str, dict[str, Any]]]:
-    path = LOG_DIR / name
-    if not path.exists():
-        pytest.skip("spike logs not present")
-    out = []
-    for ln in path.read_text(encoding="utf-8").splitlines():
-        m = LINE.match(ln)
-        if m:
-            out.append((float(m.group(1)), m.group(2), json.loads(m.group(3))))
-    return out
-
-
-def _section_61() -> str:
-    text = _doc(FINDINGS)
-    start = text.index("### 6.1 ")
-    return text[start : text.index("\n## 7.", start)]
-
-
-def _at(recs: list[tuple[float, str, dict[str, Any]]], kind: str, t: float, tol: float = 0.06):
-    return [d for ts, k, d in recs if k == kind and abs(ts - t) <= tol]
-
-
-# ---- watch.log ------------------------------------------------------------------------------
-
-
-def test_watch_log_is_sanitised() -> None:
-    text = _doc(LOG_DIR / "watch.log")
-    assert "<device-name>" in text and "<device-ip>" in text and "<token>" in text
-    assert not re.search(r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+(?:\.\d+)?\b", text)
-    assert not re.search(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-", text)
-    assert not re.search(r"(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b", text)
-
-
-def test_watch_log_sends_only_load_and_get_status() -> None:
-    """Findings 6.1: 'The script only loads s720.mp4 and then polls; it sends nothing else.'"""
-    types = [d["data"]["type"] for _, k, d in _records("watch.log") if k == "raw_out"]
-    assert types[0] == "LOAD"
-    assert set(types[1:]) == {"GET_STATUS"}
-    assert types.count("LOAD") == 1
-
-
-def test_watch_log_never_records_who_acted() -> None:
-    """The log has no field naming the sender or the user's action: the findings must not
-    claim to read it from the log (they attribute it to the user's account)."""
-    for _, _, d in _records("watch.log"):
-        assert not {"sender", "sender_id", "user", "action", "source"} & set(d)
-
-
-def test_watch_phone_cast_timeline_matches_findings_61() -> None:
-    recs = _records("watch.log")
-    sec = _section_61()
-
-    # our load and PLAYING
-    load = [ts for ts, k, _ in recs if k == "load"]
-    assert load == [8.156]
-    playing = next(ts for ts, k, d in recs if k == "status" and d["state"] == "PLAYING")
-    assert playing == 10.748 and "+8.2" in sec and "+10.7" in sec
-
-    # connection reset at +19.77: 9.7 s, 26738688 bytes
-    http = [d for _, k, d in recs if k == "http"]
-    assert len(http) == 1
-    assert http[0]["aborted_by_client"] is True and http[0]["sent"] == 26738688
-    assert round(http[0]["ms"] / 1000, 1) == 9.7
-    assert "26738688" in sec and "9.7 s" in sec
-    # UNKNOWN + app_id null at +19.81, 11.7 s after the load
-    unk = _at(recs, "status", 19.81)
-    assert unk and unk[0]["state"] == "UNKNOWN" and unk[0]["idle"] is None
-    assert unk[0]["msid"] is None
-    cs = _at(recs, "cast_status", 19.81)
-    assert cs and cs[0]["app_id"] is None and cs[0]["session"] is False
-    assert round(19.81 - 8.156, 1) == 11.7 and "11.7 s after our" in sec
-    # last sampled position before the reset
-    assert _at(recs, "status", 18.282)[0]["ct"] == pytest.approx(6.879, abs=0.001)
-    assert "6.88 s at +18.28" in sec
-
-    # YouTube at +23.09 (3.3 s later), IDLEs at +23.15 with a foreign msid and cmds 262147
-    yt = _at(recs, "cast_status", 23.095)
-    assert yt and yt[0]["app_id"] == "233637DE" and yt[0]["app"] == "YouTube"
-    assert round(23.094 - 19.81, 1) == 3.3 and "3.3 s later" in sec
-    idles = _at(recs, "status", 23.155)
-    assert len(idles) == 2
-    for d in idles:
-        assert d["state"] == "IDLE" and d["idle"] is None and d["cid"] is None
-        assert d["msid"] == 1817779725 and d["cmds"] == 262147
-    assert "262147" in sec
-
-    # x-youtube/video BUFFERING at +28.56; ct 15 at +31.1; duration 791.8; PLAYING +36.1 ct 15.43
-    b = _at(recs, "status", 28.561)[0]
-    assert b["state"] == "BUFFERING" and b["ctype"] == "x-youtube/video"
-    assert _at(recs, "status", 31.124)[0]["ct"] == 15
-    assert _at(recs, "status", 31.757)[0]["dur"] == pytest.approx(791.821)
-    p = _at(recs, "status", 36.145)[0]
-    assert p["state"] == "PLAYING" and p["ct"] == pytest.approx(15.434)
-    for s in ("+28.56", "+31.1", "791.8", "+36.1", "15.43"):
-        assert s in sec
-
-    # cmds 262147 -> 311363 at +39.6, state PLAYING at the time (not at the pause)
-    c = _at(recs, "status", 39.565)[0]
-    assert c["state"] == "PLAYING" and c["cmds"] == 311363
-    before = [d for ts, k, d in recs if k == "status" and ts < 39.565 and d["cmds"]]
-    assert before[-1]["cmds"] == 262147
-    assert "311363" in sec and "+39.6 while `PLAYING`" in sec
-
-    # PAUSED +52.95 at 32.085, frozen until +85.0
-    pa = [(ts, d) for ts, k, d in recs if k == "status" and d["state"] == "PAUSED"]
-    assert pa[0][0] == 52.952 and pa[0][1]["ct"] == pytest.approx(32.085)
-    assert {d["ct"] for _, d in pa} == {32.085}
-    assert max(ts for ts, _ in pa) == pytest.approx(84.986)
-    assert "+52.95" in sec and "32.085" in sec and "+85.0" in sec
-
-    # end of the cast: BUFFERING +85.64 (same session), UNKNOWN + null +85.95, Backdrop +87.99,
-    # null again +90.09, Default Media Receiver +91.66 and UNKNOWN until the end
-    assert _at(recs, "status", 85.643)[0]["msid"] == 1817779725
-    assert _at(recs, "status", 85.952)[0]["state"] == "UNKNOWN"
-    assert _at(recs, "cast_status", 85.952)[0]["app_id"] is None
-    assert _at(recs, "cast_status", 87.994)[0]["app_id"] == "E8C28D3C"
-    assert _at(recs, "cast_status", 90.086)[0]["app_id"] is None
-    dmr = _at(recs, "cast_status", 91.658)[0]
-    assert dmr["app_id"] == "CC1AD845" and dmr["text"] == "Default Media Receiver"
-    tail = [d for ts, k, d in recs if k == "status" and ts > 91.7]
-    assert tail and all(d["state"] == "UNKNOWN" for d in tail)
-    assert max(ts for ts, k, _ in recs if k == "status") < 112
-    for s in ("+85.64", "+85.95", "+87.99", "+90.09", "+91.66", "+111.9"):
-        assert s in sec
-
-    # no LOAD after ours, and the DMR appears ~1.6 s after the poll at +90.03
-    polls = [ts for ts, k, d in recs if k == "raw_out" and d["data"]["type"] == "GET_STATUS"]
-    assert 90.028 in polls
-    assert round(91.658 - 90.028, 1) == 1.6 and "1.6 s after" in sec
-
-
-def test_watch_log_polls_are_about_every_five_seconds() -> None:
-    """Findings say 'GET_STATUS every 5 s'. Extra polls exist (right after app changes), which
-    is why the 'polling' explanation stays unproven; at least the steady cadence is 5 s."""
-    polls = [
-        ts
-        for ts, k, d in _records("watch.log")
-        if k == "raw_out" and d["data"]["type"] == "GET_STATUS"
-    ]
-    gaps = [round(b - a, 1) for a, b in itertools.pairwise(polls)]
-    assert sum(1 for g in gaps if 4.9 <= g <= 5.4) >= 12
-
-
-def test_watch_findings_state_what_is_not_known() -> None:
-    sec = _section_61()
-    low = sec.lower()
-    assert "overwritten" in low and "not re-checkable" in low
-    assert "not isolated" in low
-    assert "not in the log" in low  # the moment the user pressed Cast
-    gaps = _doc(FINDINGS).split("## 11.")[1]
-    assert "first run's log is gone" in gaps and "not isolated" in gaps
 
 
 # ---- MP3 in Matroska ------------------------------------------------------------------------
@@ -1299,50 +1073,6 @@ def test_mp3_mkv_snapshot_is_h264_plus_mp3_in_matroska() -> None:
     codecs = [(s["codec_type"], s["codec_name"]) for s in doc["streams"]]
     assert codecs == [("video", "h264"), ("audio", "mp3")]
     assert FFPROBE.read_text(encoding="utf-8").endswith("\n")
-
-
-def test_mp3_mkv_log_matches_findings_numbers() -> None:
-    recs = _records("limits_mkv_mp3.log")
-    obs = [d for _, k, d in recs if k == "observed"]
-    assert len(obs) == 1
-    o = obs[0]
-    assert o["verdict"] == "PLAYING" and o["t_to_playing"] == 2.411 and o["duration"] == 10.023
-    assert o["device_bytes"] == 463106 and o["device_http_requests"] == 1
-    assert o["times"][0] == 1.6 and o["times"][-1] == 5.57 and o["error_codes"] == []
-    http = [d for _, k, d in recs if k == "http"]
-    assert [h["status"] for h in http] == [206]
-    assert http[0]["size"] == http[0]["sent"] == 463106
-    text = _doc(FINDINGS)
-    row = next(ln for ln in text.splitlines() if ln.startswith("| MP3 audio in MKV"))
-    for s in ("2.4 s", "10.023", "463106", "0.6 -> 5.6", "[HW]"):
-        assert s in row
-
-
-def test_mp3_mkv_claim_is_the_same_in_all_three_documents() -> None:
-    """Confirmed [HW] everywhere; nobody calls it untested, pending or [proto] any more."""
-    findings = _doc(FINDINGS)
-    decisions = _doc(DECISIONS)
-    protocol = _doc(PROTOCOL)
-    assert "H.264 + AAC, H.264 + AC-3 and H.264 + MP3" in decisions
-    assert "H.264 + AAC, H.264 + AC-3 and H.264 + MP3" in protocol
-    assert "H.264 + AAC, H.264 + AC-3 and H.264 + MP3" in findings
-    for name, text in (("findings", findings), ("decisions", decisions), ("protocol", protocol)):
-        for m in re.finditer(
-            r"(?i)mp3[^.;|\n]{0,40}(?:mkv|matroska)|(?:mkv|matroska)[^.;|\n]{0,40}mp3", text
-        ):
-            window = text[max(0, m.start() - 80) : m.end() + 80].lower()
-            for bad in ("untested", "not tested", "pending", "[proto]"):
-                assert bad not in window, (name, bad, window)
-
-
-def test_ufw_note_claims_no_scope() -> None:
-    """The 8010 rule is the user's (VLC); its scope is unverified everywhere."""
-    for path in (FINDINGS, DECISIONS, PROTOCOL):
-        text = _doc(path)
-        assert "VLC" in text
-        assert "unverified" in text
-    findings = _doc(FINDINGS)
-    assert "presumably" in findings
 
 
 def test_limit_files_has_twelve_unique_clips_in_the_fixture_matrix() -> None:
@@ -1502,57 +1232,7 @@ def test_distinctive_name_never_survives_anywhere(name: str) -> None:
     assert name not in out
 
 
-# ---- limits.log / findings consistency ---------------------------------------------------
-
-
-def _limits_rows(text: str) -> list[list[object]]:
-    for line in text.splitlines():
-        if " limits_table " in line:
-            return json.loads(line.split(" limits_table ", 1)[1])["rows"]
-    raise AssertionError("no limits_table record")
-
-
-@pytest.mark.skipif(not LOG_DIR.exists(), reason="spike logs not present")
-def test_limits_log_holds_the_full_eleven_clip_matrix() -> None:
-    text = (LOG_DIR / "limits.log").read_text(encoding="utf-8")
-    observed = [
-        json.loads(ln.split(" observed ", 1)[1]) for ln in text.splitlines() if " observed " in ln
-    ]
-    assert len(observed) == 11 and len({o["name"] for o in observed}) == 11
-    rows = _limits_rows(text)
-    assert [r[0] for r in rows] == [o["name"] for o in observed]
-    verdicts = {r[0]: r[2] for r in rows}
-    for name in ("video_hevc_8bit.mp4", "video_vp9.webm"):
-        obs = next(o for o in observed if o["name"] == name)
-        assert obs["error_codes"] == [104] and verdicts[name] == "IDLE(ERROR)"
-    assert verdicts["container_ts.ts"] == "IDLE(ERROR)"
-    ok = [n for n, v in verdicts.items() if v == "PLAYING"]
-    assert len(ok) == 8
-    assert not any(v == "PLAYING_NOT_ADVANCING" for v in verdicts.values())
-    for o in observed:
-        if o["verdict"] == "PLAYING":
-            assert o["advanced"] and o["times"][-1] > o["times"][0]
-
-
-@pytest.mark.skipif(not FINDINGS.exists(), reason="findings not present")
-def test_findings_matrix_matches_limits_log() -> None:
-    text = _doc(FINDINGS)
-    section = text.split("## 8.", 1)[1].split("## 9.", 1)[0]
-    table = [ln for ln in section.splitlines() if ln.startswith("| ") and "---" not in ln][1:]
-    clips = [ln for ln in table if "not run" not in ln]
-    assert len(clips) == 11
-    ok_rows = [ln for ln in clips if ln.split("|")[2].strip().startswith("OK")]
-    err_rows = [
-        ln for ln in clips if "ERROR" in ln.split("|")[2] or "LOAD_FAILED" in ln.split("|")[2]
-    ]
-    assert (len(ok_rows), len(err_rows)) == (8, 3)
-
-
 # ---- artefacts ----------------------------------------------------------------------------
-
-
-def test_no_empty_sanitize_logs_artifact() -> None:
-    assert not (LOG_DIR / "sanitize-logs.log").exists()
 
 
 def test_sanitize_logs_and_prepare_write_no_log_file(tmp_path: Path) -> None:
@@ -1606,24 +1286,17 @@ def test_full_uuid_check_still_reports_a_device_style_uuid_near_a_scratch_path()
     assert _full_uuids(f"{root}/{sid}/scratchpad\nuuid {dev.upper()}") == [dev.upper()]
 
 
-def test_docs_and_skills_contain_no_real_lan_ip_or_full_uuid() -> None:
-    # 192.168.1.77, 10.1.2.3: made-up test addresses from handoff 377 (user decision 2026-11-23,
-    # M8.9 D1)
-    allowed_ip = re.compile(r"192\.168\.7\.\d+|192\.168\.1\.5\b|192\.168\.1\.77|10\.1\.2\.3")
-    for other in (
-        "192.168.1.7",
-        "192.168.1.78",
-        "192.168.1.177",
-        "192.168.0.77",
-        "10.0.1.77",
-        "10.1.2.30",
-    ):
-        assert not allowed_ip.fullmatch(other), other  # the guard stays strict
-    # M11.16: committed handoffs (385, 406) and the plan quote the made-up near-miss above;
-    # earlier handoffs are never edited, so this exact value is allowed under docs/ only.
-    # Handoffs 418 and 431 quote the made-up address 10.0.0.5 (user decision 2026-11-29).
-    near_miss_quotes = {"10.1.2.30", "10.0.0.5"}
-    roots = [ROOT / "docs", ROOT / ".claude", ROOT / "scripts", ROOT / "tests"]
+# 192.168.1.77, 10.1.2.3: made-up test addresses (user decision 2026-11-23, M8.9 D1)
+ALLOWED_IP = re.compile(r"192\.168\.7\.\d+|192\.168\.1\.5\b|192\.168\.1\.77|10\.1\.2\.3")
+ALLOWED_UUID_PREFIXES = ("0a1b2c3d", "00000000", "12345678")
+
+
+def identifier_leaks(
+    roots: list[Path], ip_ok: Callable[[str, str], bool] = lambda rel, ip: False
+) -> list[tuple[str, str]]:
+    """(relative path, value) of every private IPv4 or full UUID under ``roots`` that is not one
+    of the made-up values; ``ip_ok(rel, ip)`` allows more addresses."""
+    leaks: list[tuple[str, str]] = []
     for base in roots:
         for path in base.rglob("*"):
             if (
@@ -1638,16 +1311,32 @@ def test_docs_and_skills_contain_no_real_lan_ip_or_full_uuid() -> None:
                 continue
             rel = path.relative_to(ROOT).as_posix()
             for m in _PRIVATE_IP.finditer(text):
-                assert (
-                    allowed_ip.fullmatch(m.group(0))
-                    or (rel.startswith("docs/") and m.group(0) in near_miss_quotes)
+                ip = m.group(0)
+                if not (
+                    ALLOWED_IP.fullmatch(ip)
+                    or ip_ok(rel, ip)
                     or path.name.startswith(("test_spike_cast", "test_logging"))
-                ), (rel, m.group(0))
-            for found in _full_uuids(text):
-                assert found.lower().startswith(("0a1b2c3d", "00000000", "12345678")), (
-                    path.relative_to(ROOT),
-                    found,
-                )
+                ):
+                    leaks.append((rel, ip))
+            leaks += [
+                (rel, found)
+                for found in _full_uuids(text)
+                if not found.lower().startswith(ALLOWED_UUID_PREFIXES)
+            ]
+    return leaks
+
+
+def test_scripts_and_tests_contain_no_real_lan_ip_or_full_uuid() -> None:
+    for other in (
+        "192.168.1.7",
+        "192.168.1.78",
+        "192.168.1.177",
+        "192.168.0.77",
+        "10.0.1.77",
+        "10.1.2.30",
+    ):
+        assert not ALLOWED_IP.fullmatch(other), other  # the guard stays strict
+    assert identifier_leaks([ROOT / "scripts", ROOT / "tests"]) == []
 
 
 # ============================================================================================

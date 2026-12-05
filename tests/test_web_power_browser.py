@@ -1,7 +1,7 @@
 # ruff: noqa: F811  (pytest fixtures imported from helpers/ are parameters here)
 """Computer shutdown web UI and complete web menu icons (M11.21.4, ``-m web``).
 
-Covers ``docs/design/shutdown-m11.21-final.md`` sections 3, 4.1, 4.3, 5, 6:
+Covers the M11.21 shutdown design:
 header ``#power-btn``, ``#power-popover``, synced ``#more-menu`` Computer section,
 ``#power-armed-banner``, ``#power-countdown-dialog`` safety and milestone live announcements,
 ``#power-confirm-dialog``, unavailable and offline states, responsive / 200% text / dark & light

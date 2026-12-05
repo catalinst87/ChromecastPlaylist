@@ -1,6 +1,6 @@
 """Seek-bar preview sprites: generation, cache and frame lookup (M8.2.1).
 
-Spec: ``docs/design/seek-preview-m8.2.md`` section 2. One ffmpeg run decodes keyframes only
+Spec: the M8.2 seek-preview design. One ffmpeg run decodes keyframes only
 (``-skip_frame nokey``), takes one frame every ``interval_s`` seconds, letterboxes it into a
 160 x 90 cell and tiles 10 x 10 cells into one JPEG sheet. At most 400 frames (4 sheets) a file.
 

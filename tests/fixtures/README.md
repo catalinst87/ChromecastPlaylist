@@ -164,8 +164,8 @@ Subtitle details:
   single-byte text; for example prefer `cp1252` when the detector returns a different
   single-byte Western/Baltic code page and the bytes decode as `cp1252`, or confirm with a
   language hint (the file's language suffix or the track language). Tests of the future
-  charset logic should assert the decoded text, never the encoding name. See
-  `docs/decisions.md` ("Charset detection is not trusted alone").
+  charset logic should assert the decoded text, never the encoding name (project decision:
+  charset detection is not trusted alone).
 
 ## ffprobe JSON
 

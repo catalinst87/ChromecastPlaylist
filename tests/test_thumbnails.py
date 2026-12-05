@@ -1,4 +1,6 @@
-"""M8.2.1: seek-preview sprites (``core/thumbnails.py``; spec ``docs/design/seek-preview-m8.2.md``).
+"""M8.2.1: seek-preview sprites (``core/thumbnails.py``).
+
+Spec: the M8.2 seek-preview design.
 
 Pure parts are table-tested; generation runs the real ffmpeg on a tiny clip made here with
 ``-f lavfi`` (64 x 36, a few seconds of decode: no CPU stress). A job that never ends uses a

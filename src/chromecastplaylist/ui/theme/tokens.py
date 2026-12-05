@@ -1,4 +1,4 @@
-"""Design tokens of the desktop UI (spec: docs/design/desktop-ui.md, section 7).
+"""Design tokens of the desktop UI (spec: the desktop UI design).
 
 Pure data, no Qt import, so tests and other tools can read it cheaply. Colours are roles (the
 keys) with one ``#rrggbb`` value per scheme; translucent uses (scrim, glow, buffered range) take a

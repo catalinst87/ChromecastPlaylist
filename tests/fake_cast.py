@@ -1,6 +1,6 @@
 """Test doubles for the cast ports: ``FakeCastAdapter`` and ``FakeDiscovery`` (M1.6.3).
 
-The fake follows what a Gen1 did in the spike (docs/spikes/m0-cast-findings.md): a new LOAD gives
+The fake follows what a Gen1 did in the M0 device spike: a new LOAD gives
 IDLE/INTERRUPTED for the old session, then BUFFERING and PLAYING with a new session id. Scripts
 (``simulate_*`` and ``emit``) add the awkward cases: end of media, errors, takeover, socket loss.
 Like the real adapter it delivers events on the loop that ran ``connect()``.

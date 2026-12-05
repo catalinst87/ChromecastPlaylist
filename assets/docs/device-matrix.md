@@ -16,8 +16,7 @@ Cells:
 - `no start`: the device never reached PLAYING within the load timeout.
 - `-`: not run (the ffmpeg build lacked the encoder, or the clip was not part of that test).
 
-Only `yes` and `no` change a capability profile when the export is loaded (see
-`docs/decisions.md`, M9.6). Never add an IP address, device name or path to this file.
+Only `yes` and `no` change a capability profile when the export is loaded (decision M9.6). Never add an IP address, device name or path to this file.
 
 ## Matrix
 
@@ -28,7 +27,7 @@ Only `yes` and `no` change a capability profile when the export is loaded (see
 ## Notes per row
 
 - **Chromecast (Gen1, spike M0)**: not made with the export tool. Taken from the M0 spike on
-  2026-11-15 (`docs/spikes/m0-cast-findings.md`, sections 4 and 8), with similar but not
+  2026-11-15 (the M0 cast findings, sections 4 and 8), with similar but not
   identical clips: 1080p60 H.264 stutters, 10-bit H.264 is garbled, HEVC Main and VP9 (WebM with
   Opus) are rejected with error 104 (VP9 at protocol level only), AC-3 5.1 plays (downmixed by
   the TV), Matroska with H.264 and AAC plays, a WebVTT track in the LOAD shows. Device

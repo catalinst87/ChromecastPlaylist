@@ -7,8 +7,8 @@ Evidence. Every limit carries an :class:`Evidence` value so that a guess is neve
 fact (project rule: facts about Chromecast behaviour are verified on a device before the decision
 engine relies on them):
 
-* ``HARDWARE``: measured on a real device with eyes and ears (Chromecast Gen1, 2026-11-15, see
-  ``docs/spikes/m0-cast-findings.md``).
+* ``HARDWARE``: measured on a real device with eyes and ears (Chromecast Gen1, 2026-11-15, M0
+  device spike).
 * ``DOCS``: stated on Google's "Supported Media for Google Cast" page (checked 2026-11-15) and not
   measured here. Good enough to direct-play the headline case (H.264 High at the documented level);
   every Gen1 mismatch found so far was *outside* the documented range, never inside it.

@@ -2,7 +2,7 @@
 
 Plan step **M7.2**. This file is the contract between the web listener (`src/chromecastplaylist/web/`, built in M7.3 to M7.10) and the web page (M7.11 onwards). `tests/test_api_contract.py` reads it: the route index, the command and event tables, the object and enum tables and the error-code tables are checked against the code, so a change on either side that is not made on the other side fails the tests. Keep the table layouts as they are (the test parses them).
 
-Sources: `core/commands.py`, `core/events.py`, `core/messages.py`, `core/errors.py`, `core/browse.py`, `core/settings.py`, `docs/design/web-ui.md` (5.0, 13), `docs/decisions.md` (M4.6, M5.7, M6.8.3, "Manual device addresses are sent to web clients", "Web Play now confirms before replacing").
+Sources: `core/commands.py`, `core/events.py`, `core/messages.py`, `core/errors.py`, `core/browse.py`, `core/settings.py`, the web UI design spec (sections 5.0 and 13) and the decision log (M4.6, M5.7, M6.8.3, "Manual device addresses are sent to web clients", "Web Play now confirms before replacing").
 
 ## 1. Overview
 

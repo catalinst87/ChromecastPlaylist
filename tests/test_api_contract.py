@@ -6,7 +6,6 @@ compare them with ``core/`` and, once it exists, with the route table of the web
 """
 
 import dataclasses
-import importlib.util
 import json
 import re
 import types
@@ -14,7 +13,6 @@ import typing
 from enum import StrEnum
 from pathlib import Path
 
-import pytest
 from aiohttp import web
 
 from chromecastplaylist.core import browse, commands, errors, events
@@ -25,7 +23,6 @@ from helpers.api_contract import (
     COMMAND_ROWS,
     DOC,
     DOC_ROUTES,
-    ROOT,
     ROUTES,
     WEB_HIDDEN_SETTINGS,
     _table_after,
@@ -33,11 +30,6 @@ from helpers.api_contract import (
     table,
     unquote,
 )
-
-# The plan is a development file that the published branch leaves out: there, the checks that
-# tie the document to plan steps are skipped and the code-vs-document checks still run.
-PLAN_FILE = ROOT / "docs" / "implementation-plan.md"
-PLAN = PLAN_FILE.read_text(encoding="utf-8") if PLAN_FILE.is_file() else ""
 
 WEB_EDITABLE_SETTINGS = frozenset(api.EDITABLE)
 WEB_ONLY_SERVER_FRAMES = frozenset({"reply"})
@@ -72,18 +64,6 @@ def fields_cell(cell: str) -> dict[str, str]:
         return {}
     pairs = (unquote(part).split(": ", 1) for part in cell.split("; "))
     return dict(pair for pair in pairs if len(pair) == 2)
-
-
-def done_steps(plan: str = PLAN) -> set[str]:
-    """Steps whose every task is ticked."""
-    state: dict[str, bool] = {}
-    for mark, step in re.findall(r"^- \[([ x])\] (M\d+\.\d+)\.\d+ ", plan, re.MULTILINE):
-        state[step] = state.get(step, True) and mark == "x"
-    return {step for step, done in state.items() if done}
-
-
-def plan_steps(plan: str = PLAN) -> set[str]:
-    return set(re.findall(r"^### (M\d+\.\d+) ", plan, re.MULTILINE))
 
 
 # ---- what the code says --------------------------------------------------------------------
@@ -157,13 +137,8 @@ EVENT_ROWS = {unquote(row["Type"]): row for row in table("### 8.2 Server to clie
 # ---- M7.2.2: routes ------------------------------------------------------------------------
 
 
-def test_route_index_has_no_duplicates_and_names_real_steps() -> None:
+def test_route_index_has_no_duplicates() -> None:
     assert len(DOC_ROUTES) == len(ROUTES)
-    if not PLAN:
-        return
-    steps = plan_steps()
-    for row in ROUTES:
-        assert row["Step"] in steps, row
 
 
 def test_every_api_route_needs_a_session_and_writes_need_csrf() -> None:
@@ -210,23 +185,12 @@ def test_app_route_comparison_sees_every_kind_of_route(tmp_path: Path) -> None:
 
 
 def test_web_app_routes_match_the_document() -> None:
-    """Every route of the app is documented; a documented route of a finished step exists."""
-    done = done_steps()
-    if importlib.util.find_spec("chromecastplaylist.web.server") is None:
-        assert "M7.3" not in done, "M7.3 is ticked but web/server.py does not exist"
-        pytest.skip("web/server.py is built in M7.3")
-    from chromecastplaylist.web import server  # type: ignore[attr-defined]
+    """Every route of the app is documented."""
+    from chromecastplaylist.web import server
 
     # M7.3 contract: create_app() builds the web app without starting it (fakes for the core).
     actual = app_routes(server.create_app())
     assert actual - DOC_ROUTES == set(), "routes missing from assets/docs/api.md"
-    owed = {(row["Method"], unquote(row["Path"])) for row in ROUTES if row["Step"] in done}
-    assert owed - actual == set(), "documented routes of finished steps missing from the app"
-
-
-def test_done_steps_reads_the_plan() -> None:
-    plan = "- [x] M1.1.1 a\n- [x] M1.1.2 b\n- [x] M1.2.1 c\n- [ ] M1.2.2 d\n"
-    assert done_steps(plan) == {"M1.1"}
 
 
 # ---- commands, events and objects ----------------------------------------------------------
@@ -333,13 +297,11 @@ def test_every_core_error_code_is_documented_with_its_user_text() -> None:
 
 def test_planned_web_codes_are_not_core_codes_yet_and_are_well_formed() -> None:
     rows = table("## 10. Error codes (web layer, planned)")
-    steps = plan_steps()
     for row in rows:
         code = unquote(row["Code"])
         assert _CODE.fullmatch(code), code
         assert code not in errors.USER_TEXT, f"{code} is in core/errors.py: move it to section 9"
         assert row["User text"] and row["User text"] not in errors.USER_TEXT.values()
-        assert not PLAN or row["Step"] in steps
         assert row["HTTP"].isdigit()
 
 

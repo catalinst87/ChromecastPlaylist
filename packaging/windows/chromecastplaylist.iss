@@ -53,7 +53,7 @@ WizardStyle=modern
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "firewall"; Description: "Allow the Chromecast to reach the media server (TCP {#MediaPorts}) and phones to reach the web remote (TCP {#WebPort}), on private networks only"; GroupDescription: "Windows Firewall:"
-; Optional and unticked: changes a system-wide setting (docs/decisions.md, 2026-11-24).
+; Optional and unticked: changes a system-wide setting (project decision 2026-11-24).
 Name: "longpaths"; Description: "Enable long path support in Windows (sets LongPathsEnabled = 1 for all programs). Without it, files whose full path is longer than 260 characters may fail to open."; GroupDescription: "Long file paths (optional, affects the whole system):"; Flags: unchecked
 
 [Files]

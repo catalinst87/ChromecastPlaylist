@@ -1,4 +1,6 @@
-"""An info callout with a command and a Copy button (M11.20, docs/design/portal-info-box-m11.20.md).
+"""An info callout with a command and a Copy button.
+
+Spec: M11.20 (portal info box).
 
 Icon, title, one-line body, the command in a mono code block, a note, and **Copy command**. The
 placeholder (for example ``<folder>``) is drawn bold in ``accent-text`` in the command and the

@@ -409,7 +409,7 @@ class MediaServer:
                 return web.Response(status=404)  # the job died: its partial file is gone
             # M6.19.1: a finished job is still served chunked from byte 0. With a length and
             # ranges, the Gen1 reads every fragment's header (one request each) before it plays:
-            # about 45 s for a 25 min remainder (spike m619-slow-resume-findings.md).
+            # about 45 s for a 25 min remainder (M6.19 device spike).
             if not writer.done() or _from_start(request):
                 return await self._serve_growing(request, token, item, writer)
         loop = asyncio.get_running_loop()

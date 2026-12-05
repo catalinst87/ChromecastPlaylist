@@ -1810,7 +1810,7 @@ def test_offline_write_sends_nothing(page: Page, server: LiveServer) -> None:
 # ==== merged from test_web_preview_style.py ==============================
 # M11.13 tester: the glass style preview (tests/web/preview/index.html) in a real browser.
 #
-# Checks the rules of docs/design/web-ui.md 2.3-2.5, 5.1, 5.5 and 8 that numbers can prove:
+# Checks the rules of the web UI design that numbers can prove:
 # glass-off fallbacks, no nested blur, local assets only, no horizontal overflow, row order,
 # icon-only badges by list width, tooltip, history mark placement, grip and header folding,
 # 44 px targets. Screenshots stay with tests/web/preview/capture.py.

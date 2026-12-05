@@ -573,7 +573,7 @@ def test_unknown_channels_on_every_surround_mode_never_say_unknown_channels() ->
 # ----------------------------------------------------------------------
 # M1.3 tester round: independent expectations, single-fault properties, hostile metadata.
 #
-# Expectations here are written from ``docs/spikes/m0-cast-findings.md`` and the profile data, not
+# Expectations here are written from the M0 device spike findings and the profile data, not
 # from the engine or its golden table. Findings that are product defects are strict xfails (they
 # flip
 # to failures once fixed, so the marker must then be removed).

@@ -6,8 +6,8 @@ socket "connected" to the device sends nothing, but ``getsockname()`` then retur
 address the routing table would use. A user can override the choice with an interface address.
 
 The port comes from a fixed, configurable range because a random ephemeral port is dropped silently
-by a default-deny firewall (``docs/decisions.md``, 2026-11-15). The OS calls are injectable so tests
-use a faked routing table.
+by a default-deny firewall (project decision 2026-11-15). The OS calls are injectable
+so tests use a faked routing table.
 """
 
 import errno

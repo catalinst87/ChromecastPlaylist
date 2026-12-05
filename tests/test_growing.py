@@ -1308,9 +1308,9 @@ async def test_stopping_a_growing_job_without_reading_done_logs_nothing(tmp_path
 # M6.19.1: a growing output whose job has already finished is still served chunked from byte 0.
 #
 # With ``Content-Length`` and ranges the Gen1 reads every fragment header of a fragmented MP4 (one
-# ranged request per fragment) before it plays (spike ``m2-growing-file-findings.md`` 2.3); a
+# ranged request per fragment) before it plays (M2.1 device spike); a
 # remux of a long remainder finishes before the device's first request, so a resume waited 40 to
-# 54 s (``docs/spikes/m619-slow-resume-findings.md``). These tests act as that receiver.
+# 54 s (M6.19 device spike). These tests act as that receiver.
 
 SMALL_DATA = bytes(i % 251 for i in range(5000))
 
