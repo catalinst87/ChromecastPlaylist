@@ -1,20 +1,34 @@
 #!/usr/bin/env python3
-"""Build the web remote's icon sprite from the desktop icon files (M7.11).
+"""Build the web remote's icon sprite from the desktop icon files (M7.11), and copy the shared
+web assets into the browser extension (FT2.3).
 
 Writes ``src/chromecastplaylist/web/static/icons.svg``: one <symbol id="i-NAME"> per
 ``ui/theme/icons/NAME.svg``. The PWA icons and favicons come from ``scripts/make_icons.py`` (M9.7).
+Then copies the sprite, ``tokens.css``, ``base.css`` and the app icon PNGs into ``extension/``
+(:data:`EXTENSION_COPIES`; the extension has no build step and loads no remote files).
 
 The outputs are committed; ``tests/test_web_shell.py`` checks that the sprite matches the
-sources, so a new desktop icon needs a re-run. Usage: ``uv run python scripts/make_web_assets.py``.
+sources and ``tests/test_extension.py`` that the extension copies match, so a new desktop icon
+or a token change needs a re-run. Usage: ``uv run python scripts/make_web_assets.py``.
 """
 
 import re
+import shutil
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ICONS = ROOT / "src" / "chromecastplaylist" / "ui" / "theme" / "icons"
 STATIC = ROOT / "src" / "chromecastplaylist" / "web" / "static"
+APP_ICONS = ROOT / "src" / "chromecastplaylist" / "ui" / "theme" / "app-icon"
+EXTENSION = ROOT / "extension"
+EXTENSION_COPIES: tuple[tuple[Path, Path], ...] = (
+    (STATIC / "icons.svg", EXTENSION / "icons.svg"),
+    (STATIC / "css" / "tokens.css", EXTENSION / "css" / "tokens.css"),
+    (STATIC / "css" / "base.css", EXTENSION / "css" / "base.css"),
+    *((APP_ICONS / f"app-{n}.png", EXTENSION / "icons" / f"app-{n}.png") for n in (16, 32, 48)),
+    (APP_ICONS / "app-128.png", EXTENSION / "icons" / "app-128.png"),
+)
 
 _BODY = re.compile(r"<svg\b[^>]*>(.*)</svg>", re.S)
 
@@ -38,6 +52,10 @@ def sprite_text() -> str:
 def main() -> int:
     (STATIC / "icons.svg").write_text(sprite_text(), encoding="utf-8")
     print("wrote icons.svg")
+    for source, target in EXTENSION_COPIES:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    print(f"copied {len(EXTENSION_COPIES)} files into extension/")
     return 0
 
 

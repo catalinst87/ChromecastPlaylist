@@ -651,6 +651,55 @@ class PowerPermissionDeniedError(PowerError):
     code: ClassVar[str] = "power_permission_denied"
 
 
+class WebStreamNotConnectedError(ChromecastPlaylistError):
+    """No browser extension is paired, or its token is not the paired one (revoked, replaced)."""
+
+    code: ClassVar[str] = "webstream_not_connected"
+
+
+class WebStreamPairDeniedError(ChromecastPlaylistError):
+    """The user clicked Don't allow for a browser extension pairing request (or it was
+    cancelled)."""
+
+    code: ClassVar[str] = "webstream_pair_denied"
+
+
+class WebStreamPairExpiredError(ChromecastPlaylistError):
+    """A browser extension pairing request got no answer within its time limit."""
+
+    code: ClassVar[str] = "webstream_pair_expired"
+
+
+class WebStreamPairBusyError(ChromecastPlaylistError):
+    """Another browser extension pairing request is waiting for the user."""
+
+    code: ClassVar[str] = "webstream_pair_busy"
+
+
+class WebStreamPairBlockedError(ChromecastPlaylistError):
+    """Too many browser extension pairing requests were not allowed; new ones wait a while."""
+
+    code: ClassVar[str] = "webstream_pair_blocked"
+
+
+class WebStreamListenError(ChromecastPlaylistError):
+    """The browser extension listener cannot listen on its loopback port (taken)."""
+
+    code: ClassVar[str] = "webstream_listen_failed"
+
+
+class WebStreamMessageInvalidError(InvalidDataError):
+    """The browser extension sent a message that is not in its schema (or too many, too big)."""
+
+    code: ClassVar[str] = "webstream_message_invalid"
+
+
+class WebStreamExtensionOutdatedError(ChromecastPlaylistError):
+    """The browser extension speaks another protocol version than this app."""
+
+    code: ClassVar[str] = "webstream_extension_outdated"
+
+
 # ---------------------------------------------------------------------------------------------
 # User text (M4.6.3)
 # ---------------------------------------------------------------------------------------------
@@ -776,6 +825,18 @@ USER_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "power_off_failed": "The computer could not be shut down.",
         "power_unavailable": "Computer shutdown isn't available on this system.",
         "power_permission_denied": "This computer didn't allow ChromecastPlaylist to shut it down.",
+        "webstream_not_connected": "No browser is connected for web streams. Click Connect in "
+        "the ChromecastPlaylist extension's panel.",
+        "webstream_pair_denied": "The app did not allow this browser.",
+        "webstream_pair_expired": "The request expired. Try again.",
+        "webstream_pair_busy": "Another browser is asking to connect. Try again in a moment.",
+        "webstream_pair_blocked": "Too many requests. Try again in 10 minutes.",
+        "webstream_listen_failed": "The connection for the browser extension cannot start. "
+        "Restart the app; if it keeps failing, another program may be using its port.",
+        "webstream_message_invalid": "The browser extension sent data the app cannot read. "
+        "Reload the extension from the folder shown in Settings > Web stream.",
+        "webstream_extension_outdated": "The browser extension does not match this version of "
+        "the app. Reload it from the folder shown in Settings > Web stream.",
     }
 )
 

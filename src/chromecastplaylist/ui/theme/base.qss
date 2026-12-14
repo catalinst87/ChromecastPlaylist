@@ -15,6 +15,7 @@ QLabel[role="page-title"] { font-size: ${page_title_px}px; font-weight: 600; }
 QLabel[role="dialog-title"] { font-size: 16px; font-weight: 600; background: transparent; }
 QLabel[role="card-title"] { font-size: ${card_title_px}px; font-weight: 500; }
 QLabel[role="pin"] { font-size: ${pin_px}px; font-weight: 600; }
+QLabel#PairCode { background: $surface_raised; border-radius: 10px; padding: 12px; }
 QLabel[role="brand"] { font-size: ${brand_px}px; font-weight: 600; }
 QLabel[role="secondary"] { color: $text_secondary; font-size: ${secondary_px}px; }
 QLabel[role="caption"] { color: $text_secondary; font-size: ${caption_px}px; }

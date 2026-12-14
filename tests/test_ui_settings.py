@@ -4,6 +4,7 @@
 import dataclasses
 import re
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ from chromecastplaylist.core.events import (
     SettingsChanged,
     Snapshot,
 )
+from chromecastplaylist.core.extension_listener import ExtensionState
 from chromecastplaylist.core.settings import OnQuit, Settings, Theme, UiStyle
 from chromecastplaylist.ui import playlist as pl
 from chromecastplaylist.ui.about import AboutHeroCard
@@ -65,7 +67,7 @@ from chromecastplaylist.ui.main_window import (
     focus_keeps_key,
     tip_with_key,
 )
-from chromecastplaylist.ui.notices import error_hint, settings_field
+from chromecastplaylist.ui.notices import error_actions, error_hint, settings_field
 from chromecastplaylist.ui.playlist import Density, PlaylistView, motion_allowed, row_rects
 from chromecastplaylist.ui.settings_view import (
     ABOUT_TAB,
@@ -73,6 +75,7 @@ from chromecastplaylist.ui.settings_view import (
     GITHUB_URL,
     NETWORK_TAB,
     PLAYBACK_TAB,
+    WEB_STREAM_TAB,
     SettingsView,
     parse_languages,
 )
@@ -1077,7 +1080,7 @@ def on_screen(view: SettingsView, tab: int, widget: QWidget) -> bool:
 # ---- M6.17.1 tabs ------------------------------------------------------------------------------
 
 
-def test_four_tabs_in_order_with_their_sections(qtbot: Any) -> None:
+def test_five_tabs_in_order_with_their_sections(qtbot: Any) -> None:
     view = SettingsView()
     qtbot.addWidget(view)
     assert view.tabs.objectName() == "SettingsTabs" and view.tabs.documentMode()
@@ -1085,12 +1088,14 @@ def test_four_tabs_in_order_with_their_sections(qtbot: Any) -> None:
         "&Playback",
         "&Appearance",
         "&Network",
+        "&Web stream",
         "A&bout",
     ]
     assert view.tabs.currentIndex() == PLAYBACK_TAB
     assert sections(view, PLAYBACK_TAB) == ["Playback", "Subtitles and audio"]
     assert sections(view, APPEARANCE_TAB) == ["Appearance", "Advanced"]
     assert sections(view, NETWORK_TAB) == ["Network", "Web interface"]
+    assert sections(view, WEB_STREAM_TAB) == ["Browser extension"]
     assert sections(view, ABOUT_TAB) == []
     assert view.pages[ABOUT_TAB].widget().isAncestorOf(view.about_hero)
     assert view.pages[ABOUT_TAB].widget().isAncestorOf(view.about_signal)
@@ -1099,6 +1104,7 @@ def test_four_tabs_in_order_with_their_sections(qtbot: Any) -> None:
     assert view.tab_of["connect_last_device"] == PLAYBACK_TAB
     assert view.tab_of["ffmpeg_path"] == view.tab_of["temp_cap_gib"] == APPEARANCE_TAB
     assert view.tab_of["server_ports"] == view.tab_of["web_roots"] == NETWORK_TAB
+    assert view.tab_of["extension_status"] == WEB_STREAM_TAB
 
 
 def test_connect_last_tooltip(qtbot: Any) -> None:
@@ -1185,6 +1191,8 @@ def test_ctrl_tab_keeps_focus_on_the_tab_row(qtbot: Any, window: MainWindow) -> 
     qtbot.keyClick(bar, Qt.Key.Key_Right)  # arrows on the tab row (Qt default)
     assert view.tabs.currentIndex() == NETWORK_TAB
     qtbot.keyClick(bar, Qt.Key.Key_Right)
+    assert view.tabs.currentIndex() == WEB_STREAM_TAB
+    qtbot.keyClick(bar, Qt.Key.Key_Right)
     assert view.tabs.currentIndex() == ABOUT_TAB
     qtbot.keyClick(bar, Qt.Key.Key_Home)
     assert view.tabs.currentIndex() == PLAYBACK_TAB
@@ -1201,9 +1209,11 @@ def test_alt_mnemonics_focus_the_tab_only_in_settings(qtbot: Any, window: MainWi
     assert view.tabs.currentIndex() == ABOUT_TAB and view.tabs.tabBar().hasFocus()
     qtbot.keyClick(view.tabs.tabBar(), Qt.Key.Key_A, ALT)
     assert view.tabs.currentIndex() == APPEARANCE_TAB
+    qtbot.keyClick(view.tabs.tabBar(), Qt.Key.Key_W, ALT)
+    assert view.tabs.currentIndex() == WEB_STREAM_TAB
     window.sidebar.select(View.LIBRARY)
     qtbot.keyClick(window, Qt.Key.Key_P, ALT)
-    assert view.tabs.currentIndex() == APPEARANCE_TAB  # hidden view: no mnemonic
+    assert view.tabs.currentIndex() == WEB_STREAM_TAB  # hidden view: no mnemonic
 
 
 # ---- M6.17.2 field error switches tab ----------------------------------------------------------
@@ -1992,3 +2002,80 @@ def test_about_signal_diagram_vertical_lanes_clear_tv_node_with_margin(qtbot: An
         assert right_lane - phone_rect.right() >= 16.0, (width, phone_rect.right(), right_lane)
 
     assert checked_vertical > 0
+
+
+# ---- FT2.3 Web stream tab ----------------------------------------------------------------------
+
+_SINCE = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("state", "text", "disconnect", "error"),
+    [
+        (ExtensionState(listening=True), "Not connected", False, False),
+        (ExtensionState(listening=False), "Browser connection unavailable", False, True),
+        (
+            ExtensionState(listening=True, browser="Brave", since=_SINCE, online=True),
+            "Connected · Brave",
+            True,
+            False,
+        ),
+        (
+            ExtensionState(listening=True, browser="Brave", since=_SINCE, online=False),
+            "Browser not connected",
+            True,
+            False,
+        ),
+        (
+            ExtensionState(
+                listening=True, browser="Edge", since=_SINCE, online=True, enabled=False
+            ),
+            "Send to app is off in Edge",
+            True,
+            False,
+        ),
+    ],
+)
+def test_web_stream_tab_shows_the_extension_state(
+    qtbot: Any, state: ExtensionState, text: str, disconnect: bool, error: bool
+) -> None:
+    view = SettingsView()
+    qtbot.addWidget(view)
+    view.show()
+    view.tabs.setCurrentIndex(WEB_STREAM_TAB)
+    view.show_extension(state)
+    assert view.extension_status.text() == text
+    assert view.extension_disconnect.isVisible() is disconnect
+    assert view.extension_since.isVisible() is (state.since is not None)
+    if state.since is not None:
+        since = view.extension_since.text()
+        assert since.startswith("since ") and "2026" in since
+    assert view.extension_error.isVisible() is error
+    assert (view.extension_error.text() == user_text("webstream_listen_failed")) is error
+    assert view.extension_hint.text().startswith("Click Connect in the extension's panel")
+    assert ("replaces" in view.extension_hint.text()) is (state.browser is not None)
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_disconnect_asks_first(qtbot: Any, confirm: bool) -> None:
+    view = SettingsView()
+    qtbot.addWidget(view)
+    asked: list[str] = []
+
+    def ask(browser: str) -> bool:
+        asked.append(browser)
+        return confirm
+
+    view.dialogs.disconnect_browser = ask  # type: ignore[method-assign]
+    view.show_extension(ExtensionState(listening=True, browser="Brave", since=_SINCE, online=True))
+    got: list[bool] = []
+    view.extensionDisconnectRequested.connect(lambda: got.append(True))
+    view.extension_disconnect.click()
+    assert asked == ["Brave"] and got == ([True] if confirm else [])
+
+
+def test_web_stream_listen_failure_banner_opens_the_tab() -> None:
+    assert [a.intent for a in error_actions("webstream_listen_failed", None, None)] == [
+        Target.SETTINGS
+    ]
+    assert settings_field("webstream_listen_failed") == "extension_status"

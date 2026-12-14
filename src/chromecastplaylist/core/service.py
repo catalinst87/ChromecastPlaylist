@@ -56,11 +56,19 @@ PIN (M7.4.1): turning the web interface on without a PIN (also at start) makes o
 starts and after every change (a new PIN ends the web sessions). ``web_pin()`` returns it to
 in-process callers (the desktop's web interface dialog); it is never in a message or a log.
 
-Shutdown (M4.3.4): stop the web listener, the load task and the ffmpeg jobs, close the subtitle
-worker and the media server, disconnect from the device, stop discovery, end the loop, join the
-thread. Before the jobs go, the ``on_quit`` setting (M8.3.2) decides the device: ``stop`` sends a
-STOP when our session is on or loading; ``leave_playing`` leaves it, and the device plays what it
-has buffered (its URL goes with the app). After a takeover or while offline nothing is sent.
+Browser extension (FT2.3): ``CoreDeps.extension`` (None: no extension listener; only the desktop
+app has one, because pairing needs the desktop's Allow) is an :class:`ExtensionListener` on this
+loop, on ``127.0.0.1`` whether the web interface is on or off. Its pairing lives in the store.
+Its state and pairing request reach the desktop only through the Qt-only calls
+``extension_state``, ``watch_extension``, ``answer_extension_pairing`` and
+``disconnect_extension``; never an event or the snapshot (the web must not see the code).
+
+Shutdown (M4.3.4): stop the web and extension listeners, the load task and the ffmpeg jobs, close
+the subtitle worker and the media server, disconnect from the device, stop discovery, end the loop,
+join the thread. Before the jobs go, the ``on_quit`` setting (M8.3.2) decides the device: ``stop``
+sends a STOP when our session is on or loading; ``leave_playing`` leaves it, and the device plays
+what it has buffered (its URL goes with the app). After a takeover or while offline nothing is
+sent.
 """
 
 import asyncio
@@ -92,6 +100,7 @@ from chromecastplaylist.core import (
     resume,
     thumbnails,
 )
+from chromecastplaylist.core import extension_listener as extension_mod
 from chromecastplaylist.core import settings as settings_mod
 from chromecastplaylist.core import subtitles as subtitles_mod
 from chromecastplaylist.core.cast_adapter import (
@@ -475,6 +484,8 @@ class CoreDeps:
     subtitle_cache: Callable[[], SubtitleCache] = SubtitleCache
     store: Callable[[], Store | None] = lambda: None  # None: playlists live in memory only
     web: Callable[[], WebListener] | None = None  # None: no web interface (core tests, CLI play)
+    # None: no browser extension listener (core tests, CLI); the desktop app makes one (FT2.3)
+    extension: Callable[[], extension_mod.ExtensionListener] | None = None
     durations: bool = False  # probe never-played playlist files for their duration (M7.23.4)
     thumbnails: bool = False  # make seek-preview sprites in ``thumbnails_dir()`` (M8.2)
     prefetch_subtitles: bool = False  # pre-extract embedded text subtitles while idle / next
@@ -735,6 +746,7 @@ class CoreService:
         self._store = self._deps.store()
         self._web = self._deps.web() if self._deps.web is not None else None
         self._web_at: tuple[str, int] | None = None  # where the web listener listens; None: off
+        self._extension = self._deps.extension() if self._deps.extension is not None else None
         self._rng = random.Random()  # noqa: S311  # play order, not security
         self._playlists: dict[str, Playlist] = {}
         self._active: str | None = None  # the playlist the queue plays
@@ -865,6 +877,40 @@ class CoreService:
         """The web interface PIN (``""``: none yet), for the desktop's web interface dialog.
         In-process callers only: never in an event, the snapshot, a log or a web response."""
         return self._web_pin
+
+    def extension_state(self) -> extension_mod.ExtensionState | None:
+        """The browser extension listener's state, for the desktop (FT2.3); None: this core has
+        no extension listener. In-process callers only: it holds the pairing code while a request
+        waits. Atomic read, like :meth:`snapshot`."""
+        return None if self._extension is None else self._extension.state
+
+    def watch_extension(
+        self, callback: Callable[[extension_mod.ExtensionState], None] | None
+    ) -> None:
+        """Call ``callback(state)`` on the core thread after every extension state change (None:
+        stop). One watcher (the desktop bridge); it must hand over to its own thread."""
+        if self._extension is not None:
+            self._extension.watcher = callback
+
+    def answer_extension_pairing(self, allow: bool) -> bool:
+        """The user's Allow / Don't allow for the waiting pairing request; False: not running."""
+        return self._on_extension(lambda listener: listener.answer(allow))
+
+    def disconnect_extension(self) -> bool:
+        """Forget the paired browser extension (its token stops working); False: not running."""
+        return self._on_extension(lambda listener: listener.disconnect())
+
+    def _on_extension(
+        self, work: Callable[[extension_mod.ExtensionListener], Coroutine[Any, Any, None]]
+    ) -> bool:
+        loop, listener = self._loop, self._extension
+        if loop is None or listener is None or loop.is_closed() or self._stopping.is_set():
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(work(listener), loop)
+        except RuntimeError:  # the loop closed meanwhile
+            return False
+        return True
 
     def web_address(self) -> tuple[str, int] | None:
         """``(bind, port)`` the web listener listens at; None: not listening (off, or it could
@@ -1031,6 +1077,7 @@ class CoreService:
         ticker = asyncio.create_task(self._tick(), name="core-ticker")
         saver = asyncio.create_task(self._autosave(), name="core-autosave")
         await self._guarded(self._start_web, "web start")  # a taken port must not stop the core
+        await self._start_extension()
         self._ready.set()
         try:
             await self._stopping.wait()
@@ -1046,6 +1093,7 @@ class CoreService:
         steps: list[tuple[str, Callable[[], Awaitable[object]]]] = [
             ("power countdown", self._cancel_countdown),
             ("web interface", functools.partial(self._move_web, None)),
+            ("extension listener", self._stop_extension),
             ("remember", self._remember_here),
             ("subtitle prefetch", self._cancel_subtitle_prefetch),
             ("preload", self._cancel_preload),
@@ -1122,6 +1170,31 @@ class CoreService:
         if address is not None:
             await self._web.start(*address)
             self._web_at = address
+
+    async def _start_extension(self) -> None:
+        """At start: the stored pairing, then listen. A failure is logged and the core runs on;
+        the desktop reads it from ``extension_state().listening``."""
+        listener = self._extension
+        if listener is None:
+            return
+        pairing = None
+        if self._store is not None:
+            try:
+                pairing = await self._store.run(extension_mod.load_pairing)
+            except ChromecastPlaylistError as exc:
+                log.warning("the browser extension pairing cannot be read: %s", exc.code)
+        try:
+            await listener.start(pairing, self._save_pairing)
+        except ChromecastPlaylistError as exc:
+            log.warning("browser extension listener start failed: %s", exc.code)
+
+    async def _save_pairing(self, pairing: extension_mod.Pairing | None) -> None:
+        if self._store is not None:
+            await self._store.run(lambda conn: extension_mod.save_pairing(conn, pairing))
+
+    async def _stop_extension(self) -> None:
+        if self._extension is not None:
+            await self._extension.stop()
 
     async def _close_server(self) -> None:
         server, self._server = self._server, None

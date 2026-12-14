@@ -440,6 +440,14 @@ Every stable code of `core/errors.py` with its user text (`USER_TEXT`, one table
 | `power_off_failed` | The computer could not be shut down. |
 | `power_unavailable` | Computer shutdown isn't available on this system. |
 | `power_permission_denied` | This computer didn't allow ChromecastPlaylist to shut it down. |
+| `webstream_not_connected` | No browser is connected for web streams. Click Connect in the ChromecastPlaylist extension's panel. |
+| `webstream_pair_denied` | The app did not allow this browser. |
+| `webstream_pair_expired` | The request expired. Try again. |
+| `webstream_pair_busy` | Another browser is asking to connect. Try again in a moment. |
+| `webstream_pair_blocked` | Too many requests. Try again in 10 minutes. |
+| `webstream_listen_failed` | The connection for the browser extension cannot start. Restart the app; if it keeps failing, another program may be using its port. |
+| `webstream_message_invalid` | The browser extension sent data the app cannot read. Reload the extension from the folder shown in Settings > Web stream. |
+| `webstream_extension_outdated` | The browser extension does not match this version of the app. Reload it from the folder shown in Settings > Web stream. |
 
 An unknown code (a newer server, a bug) is shown as "Something went wrong." (`GENERIC_TEXT`).
 

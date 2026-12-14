@@ -1,6 +1,7 @@
 """Settings view (desktop spec 5.13; M6.7.1): every core setting, bound to the settings service.
 
-Page title, then four tabs (M6.17, M11.28: Playback, Appearance, Network, About), each tab page its
+Page title, then five tabs (M6.17, M11.28, FT2.3: Playback, Appearance, Network, Web stream, About),
+each tab page its
 own scroll area of ``QGroupBox`` sections (or About cards), label column 200 px; only the page
 scrolls, so the view's minimum height stays small. Each change sends
 ``UpdateSettings`` with that one field at once (text fields when editing finishes, the two port
@@ -9,7 +10,12 @@ snapshot. A rejected value (an error event with a settings code while the view i
 ``user_text(code)`` under the field that was sent, and every field is set back to the snapshot;
 the view shows the tab holding that field (:meth:`SettingsView.show_field`). Ctrl+PageDown /
 Ctrl+PageUp cycle the tabs (the main window routes Ctrl+Tab here while Settings is shown); the
-tab mnemonics Alt+P / Alt+A / Alt+N / Alt+B also put focus on the tab row.
+tab mnemonics Alt+P / Alt+A / Alt+N / Alt+W / Alt+B also put focus on the tab row.
+
+Web stream > Browser extension (FT2.3, design FT2.2 4.6): the paired browser's status from the
+Qt-only ``ExtensionState`` (:meth:`SettingsView.show_extension`), Disconnect... (confirmed, then
+``extensionDisconnectRequested``) and how to connect one. The install rows and the web-stream
+playback settings come with later steps.
 
 Density and Reduce effects (M6.13.5) are UI-only: the view shows them and emits
 ``densityChosen`` / ``reduceEffectsToggled``; the main window keeps them in ``QSettings``.
@@ -28,6 +34,7 @@ from typing import Any, Final
 
 from PySide6.QtCore import (
     QCoreApplication,
+    QDate,
     QEvent,
     QModelIndex,
     QObject,
@@ -52,6 +59,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -66,13 +74,14 @@ from PySide6.QtWidgets import (
 from chromecastplaylist.core.commands import UpdateSettings
 from chromecastplaylist.core.encoders import VideoQuality
 from chromecastplaylist.core.errors import user_text
+from chromecastplaylist.core.extension_listener import ExtensionState
 from chromecastplaylist.core.net import MAX_PORT, MIN_PORT
 from chromecastplaylist.core.packaging import portal_override
 from chromecastplaylist.core.settings import HardwareAccel, OnQuit, Settings, Theme, UiStyle
 from chromecastplaylist.core.tempconfig import MAX_CAP_GIB, MIN_CAP_GIB
 from chromecastplaylist.ui.about import GITHUB_URL, AboutHeroCard, AboutSignalCard
 from chromecastplaylist.ui.callout import CommandCallout
-from chromecastplaylist.ui.icons import icon
+from chromecastplaylist.ui.icons import icon, set_icon
 from chromecastplaylist.ui.playlist import Density, scrolling
 from chromecastplaylist.ui.theme.glass import install_combo_dropdown_style
 from chromecastplaylist.ui.theme.tokens import CONTROL, ICON, SPACING
@@ -102,8 +111,8 @@ SETTINGS_CODES: Final = frozenset(
     }
 )
 SERVER_PORTS = "server_ports"  # the error row of the two port fields
-PLAYBACK_TAB, APPEARANCE_TAB, NETWORK_TAB, ABOUT_TAB = range(4)
-_TAB_ICONS: Final = ("play", "layers", "cast", "info")
+PLAYBACK_TAB, APPEARANCE_TAB, NETWORK_TAB, WEB_STREAM_TAB, ABOUT_TAB = range(5)
+_TAB_ICONS: Final = ("play", "layers", "cast", "tv-minimal-play", "info")
 __all__ = [
     "ABOUT_TAB",
     "APPEARANCE_TAB",
@@ -111,6 +120,7 @@ __all__ = [
     "NETWORK_TAB",
     "PLAYBACK_TAB",
     "SETTINGS_CODES",
+    "WEB_STREAM_TAB",
     "SettingsView",
     "parse_languages",
 ]
@@ -149,6 +159,23 @@ class SettingsDialogs:
         )
         return text.strip() if ok and text.strip() else None
 
+    def disconnect_browser(self, browser: str) -> bool:
+        """Confirm Disconnect for the paired ``browser``; True: disconnect."""
+        box = QMessageBox(self.parent)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(_tr("Disconnect"))
+        box.setText(
+            _tr(
+                "Disconnect {browser}? It can no longer send videos or load episodes until you "
+                "connect it again."
+            ).format(browser=browser)
+        )
+        disconnect = box.addButton(_tr("Disconnect"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(_tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(QMessageBox.StandardButton.NoButton)
+        box.exec()
+        return box.clickedButton() is disconnect
+
 
 def _combo(choices: list[tuple[str, Any]]) -> QComboBox:
     box = QComboBox()
@@ -165,6 +192,7 @@ class SettingsView(QWidget):
     styleRequested = Signal()  # "Subtitle style..." (spec 5.8 dialog)
     densityChosen = Signal(object)  # Density (UI-only)
     reduceEffectsToggled = Signal(bool)  # UI-only
+    extensionDisconnectRequested = Signal()  # confirmed Disconnect of the paired browser (FT2.3)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -193,11 +221,15 @@ class SettingsView(QWidget):
         bar.setDrawBase(False)
         bar.setExpanding(False)
         bar.setUsesScrollButtons(False)
+        # five tabs (FT2.3) are wider than a narrow Settings (Now Playing beside): the labels
+        # elide there instead of raising the view's minimum width
+        bar.setElideMode(Qt.TextElideMode.ElideRight)
         bar.installEventFilter(self)  # Alt+P/A/N/B: focus on the tab row (spec 5.13.2)
         column.addWidget(self.tabs, 1)
         self.pages: list[QScrollArea] = []
         self._columns: list[QVBoxLayout] = []
-        for name in (_tr("&Playback"), _tr("&Appearance"), _tr("&Network"), _tr("A&bout")):
+        names = (_tr("&Playback"), _tr("&Appearance"), _tr("&Network"), _tr("&Web stream"))
+        for name in (*names, _tr("A&bout")):
             page = QWidget()
             page_column = QVBoxLayout(page)
             page_column.setContentsMargins(0, SPACING["s4"], SPACING["s2"], SPACING["s4"])
@@ -383,6 +415,43 @@ class SettingsView(QWidget):
         self._columns[NETWORK_TAB].addWidget(group)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
+        # Web stream > Browser extension (FT2.3, design 4.6)
+        self.extension_dot = QLabel()
+        self.extension_dot.setFixedSize(10, 10)
+        self.extension_status = QLabel()
+        self.extension_since = QLabel()
+        self.extension_since.setProperty("role", "caption")
+        self.extension_disconnect = QPushButton(_tr("Disconnect..."))
+        self.extension_disconnect.clicked.connect(self._disconnect_extension)
+        self.extension_error = QLabel(wordWrap=True)
+        self.extension_error.setProperty("role", "danger")
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(SPACING["s2"])
+        status_row.addWidget(self.extension_dot)
+        status_row.addWidget(self.extension_status)
+        status_row.addWidget(self.extension_since)
+        status_row.addSpacing(SPACING["s3"])
+        status_row.addWidget(self.extension_disconnect)
+        status_row.addStretch(1)
+        status = QVBoxLayout()
+        status.setContentsMargins(0, 0, 0, 0)
+        status.setSpacing(SPACING["s1"])
+        status.addLayout(status_row)
+        status.addWidget(self.extension_error)
+        self.extension_hint = QLabel(wordWrap=True)
+        self.extension_hint.setProperty("role", "secondary")
+        self._section(
+            WEB_STREAM_TAB,
+            _tr("Browser extension"),
+            [
+                ("extension_status", _tr("Status"), _box(status)),
+                ("extension_connect", _tr("Connect a browser"), self.extension_hint),
+            ],
+        )
+        self.extension_hint.setMinimumWidth(LABEL_WIDTH)
+        self.extension: ExtensionState = ExtensionState()
+
         # Advanced
         self.ffmpeg_path = QLineEdit()
         self.ffmpeg_path.setPlaceholderText(_tr("The one on PATH"))
@@ -457,6 +526,7 @@ class SettingsView(QWidget):
                 QWidget.setTabOrder(first, second)
         self._connect()
         self.show_settings(Settings())
+        self.show_extension(ExtensionState())
 
     # ---- building --------------------------------------------------------------------------
 
@@ -683,6 +753,46 @@ class SettingsView(QWidget):
         self.web_card.setVisible(s.web_interface_enabled)  # off: no card and no gap
         if s.web_interface_enabled and not shown:
             self.refresh_web()
+
+    def show_extension(self, state: ExtensionState) -> None:
+        """Render the browser extension status (Qt-only state; the code is never shown here)."""
+        self.extension = state
+        browser = state.browser
+        if not state.listening:
+            dot, text = "danger", _tr("Browser connection unavailable")
+        elif browser is None:
+            dot, text = "text-muted", _tr("Not connected")
+        elif not state.online:
+            dot, text = "warn", _tr("Browser not connected")
+        elif not state.enabled:
+            dot, text = "warn", _tr("Send to app is off in {browser}").format(browser=browser)
+        else:
+            dot, text = "ok", _tr("Connected · {browser}").format(browser=browser)
+        glyph = "dot" if browser or not state.listening else "dot-hollow"
+        set_icon(self.extension_dot, glyph, dot, 10)
+        self.extension_status.setText(text)
+        since = state.since
+        self.extension_since.setVisible(since is not None)
+        if since is not None:
+            local = since.astimezone()
+            day = QDate(local.year, local.month, local.day)
+            self.extension_since.setText(
+                _tr("since {date}").format(date=self.locale().toString(day, "d MMM yyyy"))
+            )
+        self.extension_disconnect.setVisible(browser is not None)
+        self.extension_error.setVisible(not state.listening)
+        failed = "" if state.listening else user_text("webstream_listen_failed")
+        self.extension_error.setText(failed)
+        hint = _tr("Click Connect in the extension's panel, then allow it here.")
+        if browser is not None:
+            replaces = _tr("Connecting another browser replaces {browser}.")
+            hint += " " + replaces.format(browser=browser)
+        self.extension_hint.setText(hint)
+
+    def _disconnect_extension(self) -> None:
+        browser = self.extension.browser
+        if browser is not None and self.dialogs.disconnect_browser(browser):
+            self.extensionDisconnectRequested.emit()
 
     def refresh_web(self) -> None:
         """Show the current address and PIN in the card. The lookup runs only while the card is

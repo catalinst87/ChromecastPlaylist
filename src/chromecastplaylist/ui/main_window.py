@@ -99,11 +99,13 @@ from chromecastplaylist.core.commands import (
 )
 from chromecastplaylist.core.errors import ChromecastPlaylistError, user_text
 from chromecastplaylist.core.events import PlayerState, Snapshot, TrackKind
+from chromecastplaylist.core.extension_listener import ExtensionState
 from chromecastplaylist.ui import derived
 from chromecastplaylist.ui.bridge import CoreBridge
 from chromecastplaylist.ui.continue_card import CARD_HEIGHT
 from chromecastplaylist.ui.derived import DeviceStatus
 from chromecastplaylist.ui.devices import DeviceMenu, DevicePill, DevicesView
+from chromecastplaylist.ui.extension_dialog import PairDialog
 from chromecastplaylist.ui.icons import (
     StyledMenu,
     app_icon,
@@ -546,6 +548,8 @@ class MainWindow(QMainWindow):
         self.subtitle_dialog: SubtitleDialog | None = None  # built on first use
         self.plan_dialog: PlanDialog | None = None
         self.web_dialog: WebDialog | None = None
+        self.pair_dialog: PairDialog | None = None  # the browser extension asks to connect
+        self._extension: ExtensionState | None = None
         self.web_notice: QMessageBox | None = None  # open while it asks
         self.shutdown_dialog: ConfirmShutdownDialog | None = None
         self._build_actions()
@@ -580,6 +584,8 @@ class MainWindow(QMainWindow):
         self.settings_view.web_access = bridge.web_access  # the card's address and PIN (5.11.2)
         self.web_indicator.clicked.connect(self._web_indicator_clicked)
         self.settings_view.styleRequested.connect(self.open_subtitle_dialog)
+        self.settings_view.extensionDisconnectRequested.connect(bridge.disconnect_extension)
+        bridge.extensionChanged.connect(self._render_extension)
         self.player_bar.queueRequested.connect(lambda: self.sidebar.select(View.QUEUE))
         for any_signal in (
             bridge.snapshotReplaced,
@@ -691,6 +697,11 @@ class MainWindow(QMainWindow):
         self.resize(*tokens.DESIGN_WINDOW)
         self._apply_layout()
         self._render_all()
+        extension = bridge.extension_state()
+        if extension is not None:
+            self._render_extension(extension)
+            if not extension.listening:  # the core logged why; the banner says what to do
+                self.banner.show_error("webstream_listen_failed")
         # No focus ring on launch (spec 10; Qt has no :focus-visible): start on the content,
         # which draws no ring; Tab then walks the controls as usual.
         self.content.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -1134,6 +1145,33 @@ class MainWindow(QMainWindow):
             button.setAccessibleName(_tr("Web interface cannot start. Open network settings"))
         button.style().unpolish(button)
         button.style().polish(button)
+
+    def _render_extension(self, state: ExtensionState) -> None:
+        """Settings > Web stream, and the approval dialog while a pairing request waits (FT2.3):
+        the window comes to the front for it; the toast says when a browser got connected."""
+        before, self._extension = self._extension, state
+        self.settings_view.show_extension(state)
+        request = state.request
+        dialog = self.pair_dialog
+        if dialog is not None and dialog.request != request:
+            self.pair_dialog = None  # expired, cancelled or answered elsewhere: no answer
+            dialog.done(QDialog.DialogCode.Rejected)
+            dialog.deleteLater()
+        if request is not None and self.pair_dialog is None:
+            self.activate()
+            dialog = self.pair_dialog = PairDialog(request, self)
+            dialog.finished.connect(lambda result, d=dialog: self._answer_pairing(d, result))
+            dialog.open()
+        new = before is not None and before.request is not None and state.since != before.since
+        if new and request is None and state.browser is not None:
+            self.toast.show_message(_tr("{browser} connected.").format(browser=state.browser))
+
+    def _answer_pairing(self, dialog: PairDialog, result: int) -> None:
+        if self.pair_dialog is not dialog:
+            return  # closed because the request ended
+        self.pair_dialog = None
+        dialog.deleteLater()
+        self.bridge.answer_extension_pairing(result == int(QDialog.DialogCode.Accepted))
 
     def _web_indicator_clicked(self) -> None:
         """On: the dialog. Failed: Settings > Network at the Port field, with focus there."""

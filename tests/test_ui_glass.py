@@ -728,9 +728,9 @@ def test_settings_tab_icons_theme_refresh_and_800x560_fit(
     sv = window.settings_view
     tabs = sv.tabs
 
-    assert tabs.count() == 4
+    assert tabs.count() == 5
     assert tabs.iconSize() == QSize(16, 16)
-    for idx in range(4):
+    for idx in range(5):
         assert not tabs.tabIcon(idx).isNull()
 
     # Active tab icon uses normal text ink; inactive uses secondary ink.

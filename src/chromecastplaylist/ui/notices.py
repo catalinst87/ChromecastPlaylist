@@ -106,6 +106,8 @@ def error_actions(code: str, item_id: str | None, selected: str | None) -> tuple
         return (BannerAction(_tr("Remove item"), RemoveItems((item_id,))),)
     if code in FFMPEG_CODES or code in _NETWORK_SETTINGS_CODES:
         return (BannerAction(_tr("Open Settings"), Target.SETTINGS),)
+    if code == "webstream_listen_failed":  # FT2.3: Settings > Web stream shows the status
+        return (BannerAction(_tr("Settings"), Target.SETTINGS),)
     if code.startswith("transcode_"):
         return (
             BannerAction(_tr("Retry"), Reload()),
@@ -132,6 +134,8 @@ def settings_field(code: str) -> str | None:
         return "hardware_accel"
     if code in _NETWORK_SETTINGS_CODES:
         return "server_ports"
+    if code == "webstream_listen_failed":
+        return "extension_status"
     return None
 
 

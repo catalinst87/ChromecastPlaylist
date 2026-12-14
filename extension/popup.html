@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ChromecastPlaylist</title>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <div class="pop">
+    <header class="pop__head">
+      <svg class="icon pop__logo" aria-hidden="true"><use href="icons.svg#i-brand"/></svg>
+      <div>
+        <p class="pop__name">ChromecastPlaylist</p>
+        <p class="pop__conn" id="status" role="status"><span class="dot dot--hollow" id="status-dot" aria-hidden="true"></span><span id="status-text"></span></p>
+      </div>
+      <input class="switch" id="enabled" type="checkbox" role="switch" aria-label="Send to app on videos" checked>
+      <button class="icon-btn icon-btn--ghost" id="more" type="button" aria-label="More" aria-haspopup="menu" aria-expanded="false" hidden>
+        <svg class="icon" aria-hidden="true"><use href="icons.svg#i-ellipsis"/></svg>
+      </button>
+    </header>
+    <div class="mat-popover menu pop__menu" id="menu" role="menu" hidden>
+      <button class="menu__item menu__item--danger" id="menu-disconnect" type="button" role="menuitem"><span>Disconnect this browser...</span></button>
+    </div>
+    <main class="pop__body" id="body"></main>
+  </div>
+</body>
+</html>

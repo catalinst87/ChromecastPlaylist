@@ -36,6 +36,7 @@ from chromecastplaylist.core.errors import (
     TranscodeError,
     user_text,
 )
+from chromecastplaylist.core.extension_listener import ExtensionListener
 from chromecastplaylist.core.ffmpeg import FfmpegTools, find_tools_async
 from chromecastplaylist.core.logging import setup_logging
 from chromecastplaylist.core.packaging import desktop_id
@@ -122,8 +123,9 @@ def _run_ui() -> int:
 
 
 def make_service() -> CoreService:
-    """The real core: settings file, SQLite store, ffmpeg from the ``ffmpeg_path`` setting, and
-    the web interface listener (M7.16; it runs while ``web_interface_enabled`` is on)."""
+    """The real core: settings file, SQLite store, ffmpeg from the ``ffmpeg_path`` setting, the
+    web interface listener (M7.16; it runs while ``web_interface_enabled`` is on) and the browser
+    extension listener (FT2.3; always, on 127.0.0.1)."""
 
     async def tools() -> FfmpegTools:  # read at each lookup: a path chosen in the modal applies
         return await find_tools_async(*tool_names(service.snapshot().settings.ffmpeg_path))
@@ -134,6 +136,7 @@ def make_service() -> CoreService:
             tools=tools,
             store=lambda: Store(default_db_path()),
             web=lambda: listener,
+            extension=ExtensionListener,  # the browser extension's loopback listener (FT2.3)
             durations=True,
             thumbnails=True,
             prefetch_subtitles=True,

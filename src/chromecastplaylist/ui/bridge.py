@@ -32,6 +32,7 @@ from chromecastplaylist.core.events import (
     TracksChanged,
     VolumeChanged,
 )
+from chromecastplaylist.core.extension_listener import ExtensionState
 from chromecastplaylist.core.net import web_url
 from chromecastplaylist.core.profile_probe import Ask
 from chromecastplaylist.core.service import CoreService
@@ -72,9 +73,11 @@ class CoreBridge(QObject):
     powerChanged = Signal(object)  # PowerState
     mediaChanged = Signal(object)  # MediaSummary | None
     errorOccurred = Signal(str, object, bool)  # code, item_id (str | None), skipped
+    extensionChanged = Signal(object)  # ExtensionState (Qt-only: holds the pairing code)
 
     _received = Signal(object)  # emitted on the core thread
     _ran = Signal(object)  # a dispatch_then callback, emitted on the core thread
+    _extension = Signal(object)  # an ExtensionState, emitted on the core thread
 
     def __init__(
         self,
@@ -92,6 +95,8 @@ class CoreBridge(QObject):
         self._received.connect(self._on_event, Qt.ConnectionType.QueuedConnection)
         self._ran.connect(self._run, Qt.ConnectionType.QueuedConnection)
         self._unsubscribe: Callable[[], None] | None = service.subscribe(self._received.emit)
+        self._extension.connect(self.extensionChanged, Qt.ConnectionType.QueuedConnection)
+        service.watch_extension(self._extension.emit)
 
     def dispatch(self, command: Command) -> bool:
         """Send ``command`` to the core; False: the core is not running (dropped)."""
@@ -112,6 +117,18 @@ class CoreBridge(QObject):
     def web_listening(self) -> bool:
         """The web listener runs (cheap: no URL lookup; the header indicator, M11.22)."""
         return self._service.web_address() is not None
+
+    def extension_state(self) -> ExtensionState | None:
+        """The browser extension listener's state (Qt-only query, FT2.3); None: no listener."""
+        return self._service.extension_state()
+
+    def answer_extension_pairing(self, allow: bool) -> None:
+        """Allow / Don't allow for the waiting pairing request."""
+        self._service.answer_extension_pairing(allow)
+
+    def disconnect_extension(self) -> None:
+        """Forget the paired browser (its token stops working)."""
+        self._service.disconnect_extension()
 
     def ffmpeg_command(self) -> str | None:
         """The current job's ffmpeg command with full paths (Qt-only query, M6.6.2)."""
@@ -134,6 +151,8 @@ class CoreBridge(QObject):
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
+            self._service.watch_extension(None)
+            self._extension.disconnect(self.extensionChanged)
             self._received.disconnect(self._on_event)
             self._ran.disconnect(self._run)
 
