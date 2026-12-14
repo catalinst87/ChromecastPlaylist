@@ -40,13 +40,14 @@ from typing import Any
 from chromecastplaylist.core import paths, winjob
 from chromecastplaylist.core.errors import (
     FfmpegNotFoundError,
+    InvalidDataError,
     MediaNotFoundError,
     MediaReadError,
     NoMediaStreamsError,
     ProbeError,
     ProbeTimeoutError,
 )
-from chromecastplaylist.core.logging import log_ffmpeg_command
+from chromecastplaylist.core.logging import log_ffmpeg_command, redact
 from chromecastplaylist.core.models import (
     AudioStream,
     Chapter,
@@ -54,6 +55,11 @@ from chromecastplaylist.core.models import (
     MediaInfo,
     SubtitleStream,
     VideoStream,
+)
+from chromecastplaylist.core.webstream import (
+    LOCAL_PROTOCOL_WHITELIST,
+    RELAY_PROTOCOL_WHITELIST,
+    is_relay_url,
 )
 
 log = logging.getLogger(__name__)
@@ -464,7 +470,7 @@ def ffprobe_command(ffprobe: str, path: Path) -> list[str]:
         "-v",
         "error",
         "-protocol_whitelist",
-        "file",
+        LOCAL_PROTOCOL_WHITELIST,
         "-print_format",
         "json",
         "-show_format",
@@ -472,6 +478,30 @@ def ffprobe_command(ffprobe: str, path: Path) -> list[str]:
         "-show_chapters",
         "--",
         paths.tool_arg(path),
+    ]
+
+
+def ffprobe_relay_command(ffprobe: str, url: str) -> list[str]:
+    """The ffprobe argument list for a loopback relay URL (FT2.5).
+
+    Allows ``file,http,tcp`` only after confirming ``url`` is an ``http://127.0.0.1:<port>/r/...``
+    relay URL; local files always go through :func:`ffprobe_command` with ``file`` only.
+    """
+    if not is_relay_url(url):
+        raise InvalidDataError("source is not a loopback relay URL")
+    return [
+        ffprobe,
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        RELAY_PROTOCOL_WHITELIST,
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        "-show_chapters",
+        "--",
+        url,
     ]
 
 
@@ -543,7 +573,7 @@ async def _run_ffprobe(argv: list[str], path: Path, timeout_s: float) -> bytes:
     if proc.returncode != 0:
         tail = stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
         log.warning("ffprobe failed for %s (exit code %s)", path.name, proc.returncode)
-        log.debug("ffprobe error output: %s", " | ".join(tail))
+        log.debug("ffprobe error output: %s", redact(" | ".join(tail)))
         raise ProbeError("ffprobe could not read the file")
     if len(stdout) > MAX_OUTPUT_BYTES:
         raise ProbeError("ffprobe output is too large")
@@ -623,6 +653,32 @@ async def probe(
     log.info(
         "probed %s: %s, %d video, %d audio, %d subtitle streams",
         path.name,
+        info.container,
+        len(info.video),
+        len(info.audio),
+        len(info.subtitles),
+    )
+    return info
+
+
+async def probe_relay(
+    url: str, *, ffprobe: str = "ffprobe", timeout_s: float = PROBE_TIMEOUT_S
+) -> MediaInfo:
+    """Probe a loopback relay URL with ``-protocol_whitelist file,http,tcp`` (FT2.5).
+
+    Never touches the local filesystem, never logs the URL or token at INFO, and raises
+    :class:`InvalidDataError` if ``url`` is not a loopback relay URL.
+    """
+    argv = ffprobe_relay_command(ffprobe, url)
+    label = Path("webstream")
+    stdout = await _run_ffprobe(argv, label, timeout_s)
+    try:
+        document = json.loads(stdout)
+    except (ValueError, RecursionError):
+        raise ProbeError("ffprobe output is not valid JSON") from None
+    info = parse_probe(document, label, size=0, faststart=None)
+    log.info(
+        "probed webstream: %s, %d video, %d audio, %d subtitle streams",
         info.container,
         len(info.video),
         len(info.audio),

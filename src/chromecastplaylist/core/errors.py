@@ -718,6 +718,18 @@ class WebStreamBrowserOnlyError(ChromecastPlaylistError):
     code: ClassVar[str] = "webstream_browser_only"
 
 
+class WebStreamExpiredError(ChromecastPlaylistError):
+    """The upstream stream URL expired (HTTP 403/410) and must be captured again (lesson L7)."""
+
+    code: ClassVar[str] = "webstream_expired"
+
+
+class WebStreamRelayError(ChromecastPlaylistError):
+    """The loopback relay could not fetch or serve the upstream stream (lesson L7)."""
+
+    code: ClassVar[str] = "webstream_relay_failed"
+
+
 # ---------------------------------------------------------------------------------------------
 # User text (M4.6.3)
 # ---------------------------------------------------------------------------------------------
@@ -860,6 +872,10 @@ USER_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "webstream_protected": "This video uses copy protection (DRM), so it can't be cast.",
         "webstream_browser_only": "This video's server only answers inside the browser, so it "
         "can't be cast.",
+        "webstream_expired": "The web stream expired and could not be refreshed. Send it again "
+        "from your browser.",
+        "webstream_relay_failed": "The web stream stopped answering. Try again, or send it again "
+        "from your browser.",
     }
 )
 

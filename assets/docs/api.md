@@ -451,6 +451,8 @@ Every stable code of `core/errors.py` with its user text (`USER_TEXT`, one table
 | `webstream_no_stream` | No video stream was found. Play the video in your browser first, then press Send to app again. |
 | `webstream_protected` | This video uses copy protection (DRM), so it can't be cast. |
 | `webstream_browser_only` | This video's server only answers inside the browser, so it can't be cast. |
+| `webstream_expired` | The web stream expired and could not be refreshed. Send it again from your browser. |
+| `webstream_relay_failed` | The web stream stopped answering. Try again, or send it again from your browser. |
 
 An unknown code (a newer server, a bug) is shown as "Something went wrong." (`GENERIC_TEXT`).
 

@@ -61,9 +61,14 @@ from chromecastplaylist.core.errors import (
     TranscodeError,
     UnsupportedPlanError,
 )
-from chromecastplaylist.core.logging import log_ffmpeg_command
+from chromecastplaylist.core.logging import log_ffmpeg_command, redact
 from chromecastplaylist.core.models import COPY, MediaInfo, PlayMode, PlayPlan, SubtitleStream
 from chromecastplaylist.core.tempspace import OUTPUT_PREFIX, process_temp_space, unlink_quietly
+from chromecastplaylist.core.webstream import (
+    LOCAL_PROTOCOL_WHITELIST,
+    RELAY_PROTOCOL_WHITELIST,
+    is_relay_url,
+)
 
 log = logging.getLogger(__name__)
 
@@ -130,13 +135,24 @@ def output_suffix(plan: PlayPlan) -> str:
     return _muxer(plan, PlayMode.REMUX if plan.mode is PlayMode.DIRECT else plan.mode).suffix
 
 
-def _input_args(
-    ffmpeg: str, source: Path, plan: PlayPlan, video_map: str | None = None
-) -> list[str]:
-    """Executable, quiet flags, the ``file``-only input and one ``-map`` per planned stream.
+def _source_input(source: Path | str) -> tuple[str, str]:
+    """``(protocol_whitelist, input_arg)`` for a local path (``file``) or a loopback relay URL."""
+    if isinstance(source, Path):
+        return LOCAL_PROTOCOL_WHITELIST, paths.tool_arg(source)
+    if not is_relay_url(source):
+        raise InvalidDataError("source is not a loopback relay URL")
+    return RELAY_PROTOCOL_WHITELIST, source
 
-    ``video_map`` replaces the video stream's map (a filtergraph output label).
+
+def _input_args(
+    ffmpeg: str, source: Path | str, plan: PlayPlan, video_map: str | None = None
+) -> list[str]:
+    """Executable, quiet flags, protocol-whitelisted input and one ``-map`` per planned stream.
+
+    Local files keep ``-protocol_whitelist file``; validated loopback relay URLs get
+    ``file,http,tcp`` (FT2.5). ``video_map`` replaces the video stream's map (a filtergraph label).
     """
+    whitelist, target = _source_input(source)
     argv = [
         ffmpeg,
         "-hide_banner",
@@ -145,9 +161,9 @@ def _input_args(
         "error",
         "-y",
         "-protocol_whitelist",
-        "file",
+        whitelist,
         "-i",
-        paths.tool_arg(source),
+        target,
     ]
     if plan.video_index is not None:
         argv += ["-map", video_map or f"0:{plan.video_index}"]
@@ -173,7 +189,7 @@ def _output_args(
 
 def build_remux_command(
     ffmpeg: str,
-    source: Path,
+    source: Path | str,
     output: Path | None,
     plan: PlayPlan,
     *,
@@ -223,7 +239,7 @@ _AUDIO_ENCODERS: dict[str, tuple[str, int, int, Callable[[int], str]]] = {
 
 def build_audio_transcode_command(
     ffmpeg: str,
-    source: Path,
+    source: Path | str,
     output: Path | None,
     plan: PlayPlan,
     *,
@@ -265,7 +281,7 @@ and a seek-by-restart lands on one."""
 
 def build_video_transcode_command(
     ffmpeg: str,
-    source: Path,
+    source: Path | str,
     output: Path | None,
     plan: PlayPlan,
     *,
@@ -302,6 +318,8 @@ def build_video_transcode_command(
     if burn is None:
         argv = [*_input_args(ffmpeg, source, plan), "-vf", video_filters(plan, encoder)]
     elif burn.is_text:
+        if not isinstance(source, Path):
+            raise UnsupportedPlanError("text subtitle burn-in requires a local file")
         position = sorted(s.index for s in subtitles).index(burn.index)
         text = subtitles_filter(paths.tool_arg(source), position)
         argv = [*_input_args(ffmpeg, source, plan), "-vf", video_filters(plan, encoder, text)]
@@ -840,7 +858,10 @@ class TranscodeJob:
         ):
             return
         log.warning("ffmpeg job failed (exit code %s)", returncode)
-        log.debug("ffmpeg error output: %s", " | ".join(list(self.stderr_tail)[-STDERR_LOG_LINES:]))
+        log.debug(
+            "ffmpeg error output: %s",
+            redact(" | ".join(list(self.stderr_tail)[-STDERR_LOG_LINES:])),
+        )
         inputs = [b for a, b in itertools.pairwise(self.argv) if a == "-i"]
         outputs = [] if output is None else [str(output)]
         error = classify_failure(list(self.stderr_tail), [*inputs, *outputs])
@@ -869,7 +890,7 @@ class TranscodeJob:
 
 
 async def remux(
-    source: Path,
+    source: Path | str,
     plan: PlayPlan,
     *,
     ffmpeg: str = "ffmpeg",
@@ -907,7 +928,7 @@ async def remux(
 
 
 async def audio_transcode(
-    source: Path,
+    source: Path | str,
     plan: PlayPlan,
     *,
     ffmpeg: str = "ffmpeg",
@@ -931,7 +952,7 @@ async def audio_transcode(
 
 
 async def video_transcode(
-    source: Path,
+    source: Path | str,
     plan: PlayPlan,
     *,
     ffmpeg: str = "ffmpeg",

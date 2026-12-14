@@ -54,6 +54,28 @@ ALLOWED_HEADERS: Final[Mapping[str, str]] = MappingProxyType(
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 _WHITESPACE_RE: Final = re.compile(r"\s+")
 
+LOCAL_PROTOCOL_WHITELIST: Final = "file"
+RELAY_PROTOCOL_WHITELIST: Final = "file,http,tcp"
+RELAY_PATH_PREFIX: Final = "/r/"
+
+
+def is_relay_url(url: str) -> bool:
+    """True only for an ``http://127.0.0.1:<port>/r/...`` loopback relay URL (FT2.5)."""
+    if not url or len(url) > MAX_URL_CHARS or _CONTROL_RE.search(url) or _WHITESPACE_RE.search(url):
+        return False
+    parts = urlsplit(url)
+    if parts.scheme != "http" or parts.username is not None or parts.password is not None:
+        return False
+    if parts.hostname != "127.0.0.1":
+        return False
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    if port is None or not (1 <= port <= 65535):
+        return False
+    return parts.path.startswith(RELAY_PATH_PREFIX)
+
 
 class StreamKind(enum.StrEnum):
     """How the captured stream is delivered by the upstream host."""
