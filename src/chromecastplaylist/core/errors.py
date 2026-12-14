@@ -700,6 +700,24 @@ class WebStreamExtensionOutdatedError(ChromecastPlaylistError):
     code: ClassVar[str] = "webstream_extension_outdated"
 
 
+class WebStreamNoStreamError(ChromecastPlaylistError):
+    """The browser extension found no playable video stream in the frame."""
+
+    code: ClassVar[str] = "webstream_no_stream"
+
+
+class WebStreamProtectedError(ChromecastPlaylistError):
+    """The video uses copy protection (DRM) and cannot be cast (lesson L9)."""
+
+    code: ClassVar[str] = "webstream_protected"
+
+
+class WebStreamBrowserOnlyError(ChromecastPlaylistError):
+    """The stream host answers only inside the browser and cannot be relayed (lesson L9)."""
+
+    code: ClassVar[str] = "webstream_browser_only"
+
+
 # ---------------------------------------------------------------------------------------------
 # User text (M4.6.3)
 # ---------------------------------------------------------------------------------------------
@@ -837,6 +855,11 @@ USER_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "Reload the extension from the folder shown in Settings > Web stream.",
         "webstream_extension_outdated": "The browser extension does not match this version of "
         "the app. Reload it from the folder shown in Settings > Web stream.",
+        "webstream_no_stream": "No video stream was found. Play the video in your browser first, "
+        "then press Send to app again.",
+        "webstream_protected": "This video uses copy protection (DRM), so it can't be cast.",
+        "webstream_browser_only": "This video's server only answers inside the browser, so it "
+        "can't be cast.",
     }
 )
 

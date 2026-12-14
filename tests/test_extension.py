@@ -1,6 +1,6 @@
-"""The browser extension's files (``extension/``, FT2.3): Manifest V3 with the fewest
-permissions, no remote code and no build step, the shared web assets copied in sync, and the
-port it calls matching the app's listener."""
+"""The browser extension's files (``extension/``, FT2.3 + FT2.4): Manifest V3 with only the
+permissions it uses, no remote code and no build step, no site names or site selectors, the
+shared web assets copied in sync, and the port/protocol matching the app's listener."""
 
 import json
 import re
@@ -12,19 +12,50 @@ from chromecastplaylist.core import extension_listener
 from chromecastplaylist.core.errors import USER_TEXT
 from script_modules import load_script
 
-EXTENSION = Path(__file__).resolve().parent.parent / "extension"
+ROOT = Path(__file__).resolve().parent.parent
+EXTENSION = ROOT / "extension"
+SRC = ROOT / "src"
 SCRIPTS = sorted(EXTENSION.glob("*.js"))
 PAGES = sorted(EXTENSION.glob("*.html"))
+
+# Real third-party site / embed names investigated during the FT2.11 spike must never appear
+# in shipped extension or app code (FT2.4.1 / FT2.4.2 rule: generic capture only).
+FORBIDDEN_SITE_NAMES = (
+    "miruro",
+    "aniwaves",
+    "anivault",
+    "yomi.to",
+    "megaplay",
+    "strm.cx",
+    "mysubsplay",
+    "nekotube",
+    "settlar",
+)
 
 
 def test_manifest_is_mv3_with_only_the_permissions_it_uses() -> None:
     manifest = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["permissions"] == ["storage", "alarms"]
+    assert manifest["permissions"] == [
+        "storage",
+        "alarms",
+        "webRequest",
+        "webNavigation",
+        "history",
+        "tabs",
+    ]
+    assert manifest["host_permissions"] == ["http://*/*", "https://*/*"]
+    assert manifest["content_scripts"] == [
+        {
+            "matches": ["http://*/*", "https://*/*"],
+            "js": ["content.js"],
+            "all_frames": True,
+            "run_at": "document_start",
+        }
+    ]
+    assert manifest["commands"]["send-stream"]["suggested_key"]["default"] == "Alt+Shift+Y"
     for key in (
-        "host_permissions",
         "optional_permissions",
-        "content_scripts",
         "externally_connectable",
         "web_accessible_resources",
         "content_security_policy",
@@ -51,7 +82,22 @@ def test_the_only_address_is_the_loopback_listener() -> None:
     urls = set()
     for path in SCRIPTS:
         urls |= set(re.findall(r"\b(?:wss?|https?)://[^\s\"'`]+", path.read_text(encoding="utf-8")))
-    assert urls - {"http://www.w3.org/2000/svg"} == {"ws://127.0.0.1:${APP_PORT}/ws"}
+    allowed = {"http://www.w3.org/2000/svg", "http://*/*", "https://*/*"}
+    assert urls - allowed == {"ws://127.0.0.1:${APP_PORT}/ws"}
+
+
+def test_no_site_names_in_extension_or_src() -> None:
+    files = [
+        *EXTENSION.rglob("*.js"),
+        *EXTENSION.rglob("*.html"),
+        *EXTENSION.rglob("*.css"),
+        *EXTENSION.rglob("*.json"),
+    ]
+    files += [*SRC.rglob("*.py"), *SRC.rglob("*.js"), *SRC.rglob("*.html"), *SRC.rglob("*.css")]
+    for path in files:
+        low = path.read_text(encoding="utf-8").lower()
+        for name in FORBIDDEN_SITE_NAMES:
+            assert name not in low, f"site name {name!r} found in {path.relative_to(ROOT)}"
 
 
 def test_the_port_matches_the_listener() -> None:

@@ -78,6 +78,32 @@ def test_every_charset_variant_is_a_fixture() -> None:
     assert len(mf.CHARSET_VARIANTS) >= 8
 
 
+def test_webstream_fixtures_and_writers() -> None:
+    names = by_name()
+    for expected in (
+        "webstream/main/v_high.m3u8",
+        "webstream/main/v_low.m3u8",
+        "webstream/main/master.m3u8",
+        "webstream/ad/stream.m3u8",
+        "webstream/ad/master.m3u8",
+        "webstream/drm/master.m3u8",
+        "webstream/plain.mp4",
+        "webstream/preview.mp4",
+        "webstream/subs_en.vtt",
+        "webstream/thumbs.vtt",
+        "webstream/poster_portrait.png",
+        "webstream/poster_wide.png",
+        "webstream/favicon.png",
+    ):
+        assert expected in names
+        assert not names[expected].probe
+    assert "#xywh=" in mf.thumbs_vtt_text()
+    assert mf.vtt_text("en").startswith("WEBVTT")
+    png = mf.png_bytes(64, 96, (10, 20, 30))
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert struct.unpack(">II", png[16:24]) == (64, 96)
+
+
 def test_probe_property() -> None:
     names = by_name()
     assert names["video_hdr10.mkv"].probe

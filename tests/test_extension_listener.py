@@ -73,7 +73,7 @@ async def connect(
     return await http.ws_connect(url(lst), headers={"Origin": origin})
 
 
-async def send(ws: aiohttp.ClientWebSocketResponse, kind: str, **fields: object) -> None:
+async def send(ws: aiohttp.ClientWebSocketResponse, kind: str, /, **fields: object) -> None:
     await ws.send_str(json.dumps({"v": 1, "type": kind, **fields}))
 
 
@@ -1344,3 +1344,468 @@ def test_a_new_pairing_racing_a_disconnect_or_stop_closes_the_old_socket_once(
     assert old_end == (["webstream_not_connected"], ext.CLOSE_ERROR)
     assert new_code != aiohttp.WSCloseCode.ABNORMAL_CLOSURE
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+# ---- FT2.4 stream capture message validation, DRM refusal, posters and masking -------------
+
+
+def _png_bytes(width: int, height: int) -> bytes:
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(kind + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+    row = b"\x00" + b"\x10\x20\x30" * width
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(row * height))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _jpeg_bytes(width: int, height: int) -> bytes:
+    import struct
+
+    sof0 = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, height, width, 1) + b"\x01\x11\x00"
+    return b"\xff\xd8" + sof0 + b"\xff\xd9"
+
+
+def _webp_vp8x_bytes(width: int, height: int) -> bytes:
+    import struct
+
+    payload = (
+        b"WEBP"
+        + b"VP8X"
+        + struct.pack("<I", 10)
+        + b"\x00\x00\x00\x00"
+        + (width - 1).to_bytes(3, "little")
+        + (height - 1).to_bytes(3, "little")
+    )
+    return b"RIFF" + struct.pack("<I", len(payload)) + payload
+
+
+def _stream_payload(**overrides: Any) -> dict[str, Any]:
+    import base64
+
+    poster_b64 = base64.b64encode(_png_bytes(200, 300)).decode("ascii")
+    fav_b64 = base64.b64encode(_png_bytes(32, 32)).decode("ascii")
+    base: dict[str, Any] = {
+        "id": "s1",
+        "tab_id": 7,
+        "page_url": "https://streamsite.example/watch/starfall-academy/7?token=secret-page",
+        "domain": "streamsite.example",
+        "kind": "hls",
+        "master_url": "https://cdn.example/m/master.m3u8?sig=secret-sig",
+        "headers": {
+            "referer": "https://player.example/embed/7",
+            "Origin": "https://player.example",
+            "User-Agent": "TestBrowser/1.0",
+            "Cookie": "sid=super-secret-cookie",
+        },
+        "variants": [
+            {
+                "url": "https://cdn.example/m/v1080.m3u8?sig=secret-v",
+                "bandwidth": 2500000,
+                "width": 1920,
+                "height": 1080,
+                "codecs": "avc1.640028,mp4a.40.2",
+                "frame_rate": 23.976,
+                "audio_group": "audio",
+            }
+        ],
+        "audio_renditions": [
+            {
+                "group_id": "audio",
+                "name": "English",
+                "language": "en",
+                "url": None,
+                "default": True,
+                "autoselect": True,
+                "channels": "2",
+            }
+        ],
+        "subtitles": [
+            {
+                "url": "https://subs.example/en.vtt?sig=secret-sub",
+                "label": "English",
+                "language": "en",
+                "format": "vtt",
+                "default": True,
+            }
+        ],
+        "server_label": "HD-1",
+        "metadata": {
+            "title": "Starfall Academy",
+            "season": 1,
+            "episode": 7,
+            "episode_title": "The Quiet Comet",
+            "audio_label": "Dub",
+            "duration_s": 1420.5,
+        },
+        "episodes": [
+            {
+                "number": 1,
+                "label": "1",
+                "title": "Arrival",
+                "url": "https://streamsite.example/watch/starfall-academy/1",
+                "current": False,
+                "opened": True,
+            },
+            {
+                "number": 7,
+                "label": "7",
+                "title": "The Quiet Comet",
+                "url": "https://streamsite.example/watch/starfall-academy/7",
+                "current": True,
+                "opened": True,
+            },
+        ],
+        "poster": {"type": "image/png", "data": poster_b64, "source": "jsonld"},
+        "favicon": {"type": "image/png", "data": fav_b64},
+    }
+    base.update(overrides)
+    return base
+
+
+def test_fnv1a_and_poster_shift_match_design_vectors() -> None:
+    from chromecastplaylist.core.webstream import fnv1a_32, poster_shift
+
+    assert (fnv1a_32("Starfall Academy"), poster_shift("Starfall Academy")) == (0xD6AEF516, 10)
+    assert (fnv1a_32("Harbor Lights"), poster_shift("Harbor Lights")) == (0x887ED1B8, 4)
+    assert (
+        fnv1a_32("The Clockmaker's Daughter"),
+        poster_shift("The Clockmaker's Daughter"),
+    ) == (0x930B208C, 0)
+    # Normalisation: case, leading/trailing and internal whitespace collapse
+    assert fnv1a_32("  starfall   ACADEMY \n") == 0xD6AEF516
+
+
+def test_parse_image_dimensions_checks_magic_and_dimensions() -> None:
+    from chromecastplaylist.core.webstream import parse_image_dimensions
+
+    assert parse_image_dimensions("image/png", _png_bytes(120, 180)) == (120, 180)
+    assert parse_image_dimensions("image/jpeg", _jpeg_bytes(320, 180)) == (320, 180)
+    assert parse_image_dimensions("image/webp", _webp_vp8x_bytes(200, 300)) == (200, 300)
+    # Wrong magic for declared content type
+    assert parse_image_dimensions("image/jpeg", _png_bytes(100, 100)) is None
+    assert parse_image_dimensions("image/webp", b"not-a-webp") is None
+    assert parse_image_dimensions("image/svg+xml", b"<svg/>") is None
+
+
+def test_parse_stream_message_accepts_full_payload_and_masks_secrets() -> None:
+    from chromecastplaylist.core.webstream import StreamKind, parse_stream_message
+
+    req_id, stream = parse_stream_message(_stream_payload())
+    assert req_id == "s1"
+    assert stream.domain == "streamsite.example"
+    assert stream.kind is StreamKind.HLS
+    assert stream.headers["Referer"] == "https://player.example/embed/7"
+    assert stream.headers["Cookie"] == "sid=super-secret-cookie"
+    assert len(stream.variants) == 1 and stream.variants[0].height == 1080
+    assert len(stream.audio_renditions) == 1 and stream.audio_renditions[0].name == "English"
+    assert len(stream.subtitles) == 1 and stream.subtitles[0].label == "English"
+    assert stream.server_label == "HD-1"
+    assert stream.metadata.title == "Starfall Academy" and stream.metadata.episode == 7
+    assert [e.number for e in stream.episodes] == [1, 7]
+    assert stream.poster is not None and (stream.poster.width, stream.poster.height) == (200, 300)
+    assert stream.favicon is not None and (stream.favicon.width, stream.favicon.height) == (32, 32)
+    # Secrets, signed URLs, cookies and image bytes never appear in repr
+    shown = repr(stream)
+    for secret in ("secret-page", "secret-sig", "super-secret-cookie", "secret-v", "secret-sub"):
+        assert secret not in shown
+
+
+@pytest.mark.parametrize(
+    "bad_poster",
+    [
+        "not-an-object",
+        {"type": "image/svg+xml", "data": "PHN2Zy8+", "source": "og"},
+        {"type": "image/png", "data": "!!!not-base64!!!", "source": "img"},
+        {"type": "image/jpeg", "data": "iVBORw0KGgo=", "source": "jsonld"},  # wrong magic
+        {"type": "image/png", "data": "", "source": "og"},
+        {"type": "image/png", "data": "AAAA", "source": "unknown_src"},
+    ],
+)
+def test_bad_poster_is_dropped_and_stream_accepted(
+    bad_poster: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    from chromecastplaylist.core.webstream import parse_stream_message
+
+    caplog.set_level(logging.DEBUG)
+    _id, stream = parse_stream_message(_stream_payload(poster=bad_poster))
+    assert stream.poster is None
+    assert any("dropped webstream poster" in r.getMessage() for r in caplog.records)
+
+
+def test_poster_dimension_and_size_limits_drop_only_poster() -> None:
+    import base64
+
+    from chromecastplaylist.core.webstream import MAX_POSTER_BYTES, parse_stream_message
+
+    tiny = base64.b64encode(_png_bytes(16, 16)).decode("ascii")
+    huge = base64.b64encode(_png_bytes(600, 600)).decode("ascii")
+    oversize = base64.b64encode(_png_bytes(64, 64) + b"\x00" * MAX_POSTER_BYTES).decode("ascii")
+    for raw in (tiny, huge, oversize):
+        _id, stream = parse_stream_message(
+            _stream_payload(poster={"type": "image/png", "data": raw, "source": "img"})
+        )
+        assert stream.poster is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"id": ""},
+        {"tab_id": -1},
+        {"tab_id": True},
+        {"page_url": "javascript:alert(1)"},
+        {"page_url": "file:///etc/passwd"},
+        {"domain": "other.example"},  # domain must match page_url host
+        {"kind": "rtmp"},
+        {"master_url": "ftp://cdn.example/a.m3u8"},
+        {"headers": {"X-Evil": "1"}},  # not in ALLOWED_HEADERS
+        {"headers": {"Referer": "https://a.example/\r\nX-Inject: 1"}},
+        {"variants": [{"url": "data:text/plain,hi"}]},
+        {"subtitles": [{"url": "https://s.example/a.vtt", "label": "En", "format": "exe"}]},
+        {"metadata": {"title": "Bad\nTitle"}},
+        {"metadata": {"title": "Show", "season": 0}},
+        {"metadata": {"title": "Show", "duration_s": float("nan")}},
+    ],
+)
+def test_stream_schema_rejects_malformed_fields(overrides: dict[str, Any]) -> None:
+    from chromecastplaylist.core.webstream import parse_stream_message
+
+    with pytest.raises(WebStreamMessageInvalidError):
+        parse_stream_message(_stream_payload(**overrides))
+
+
+async def test_listener_accepts_stream_and_never_logs_secrets(
+    listener: ExtensionListener, http: aiohttp.ClientSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    ws, _token = await pair(http, listener)
+    await send(ws, "stream", **_stream_payload())
+    ack = await recv(ws)
+    assert ack == {"v": 1, "type": "stream_ack", "id": "s1", "ok": True}
+    assert listener.last_stream is not None
+    assert listener.last_stream.domain == "streamsite.example"
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    for secret in ("secret-page", "secret-sig", "super-secret-cookie", "secret-v", "secret-sub"):
+        assert secret not in logged
+    # Cleared in memory on disconnect
+    await listener.disconnect()
+    assert listener.last_stream is None
+    await ws.close()
+
+
+async def test_listener_refuses_drm_and_browser_only_without_closing_socket(
+    listener: ExtensionListener, http: aiohttp.ClientSession
+) -> None:
+    ws, _token = await pair(http, listener)
+    # DRM refused at trust boundary; socket stays alive
+    await send(ws, "stream", **_stream_payload(id="s-drm", drm=True))
+    ack = await recv(ws)
+    assert ack == {
+        "v": 1,
+        "type": "stream_ack",
+        "id": "s-drm",
+        "ok": False,
+        "code": "webstream_protected",
+        "message": USER_TEXT["webstream_protected"],
+    }
+    assert listener.last_stream is None
+
+    # on_stream hook returning webstream_browser_only; socket stays alive
+    listener.on_stream = lambda _s: "webstream_browser_only"
+    await send(ws, "stream", **_stream_payload(id="s-bo"))
+    ack2 = await recv(ws)
+    assert ack2 == {
+        "v": 1,
+        "type": "stream_ack",
+        "id": "s-bo",
+        "ok": False,
+        "code": "webstream_browser_only",
+        "message": USER_TEXT["webstream_browser_only"],
+    }
+    assert listener.last_stream is None
+
+    # Socket still accepts ping afterwards
+    await send(ws, "ping")
+    assert (await recv(ws))["type"] == "pong"
+    await ws.close()
+
+
+async def test_stream_message_refused_before_pairing_and_off_schema_closes(
+    listener: ExtensionListener, http: aiohttp.ClientSession
+) -> None:
+    ws_new = await connect(http, listener)
+    await send(ws_new, "stream", **_stream_payload())
+    await error_then_close(ws_new, "webstream_message_invalid")
+
+    ws_paired, _token = await pair(http, listener)
+    await send(ws_paired, "stream", **_stream_payload(headers={"X-Inject": "bad"}))
+    await error_then_close(ws_paired, "webstream_message_invalid")
+
+
+def _webp_vp8_bytes(width: int, height: int) -> bytes:
+    import struct
+
+    frame = b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", width, height)
+    payload = b"WEBP" + b"VP8 " + struct.pack("<I", len(frame)) + frame
+    return b"RIFF" + struct.pack("<I", len(payload)) + payload
+
+
+def _webp_vp8l_bytes(width: int, height: int) -> bytes:
+    import struct
+
+    bits = (width - 1) | ((height - 1) << 14)
+    # Pad to >= 30 bytes like real VP8L files with compressed payload
+    frame = b"\x2f" + struct.pack("<I", bits) + b"\x00" * 6
+    payload = b"WEBP" + b"VP8L" + struct.pack("<I", len(frame)) + frame
+    return b"RIFF" + struct.pack("<I", len(payload)) + payload
+
+
+def test_parse_image_dimensions_covers_webp_vp8_and_vp8l_and_exact_bounds() -> None:
+    import base64
+
+    from chromecastplaylist.core.webstream import (
+        FAVICON_MAX_PX,
+        FAVICON_MIN_PX,
+        MAX_FAVICON_BYTES,
+        MAX_POSTER_BYTES,
+        POSTER_MAX_PX,
+        POSTER_MIN_PX,
+        parse_image_dimensions,
+        parse_stream_message,
+    )
+
+    assert parse_image_dimensions("image/webp", _webp_vp8_bytes(160, 240)) == (160, 240)
+    assert parse_image_dimensions("image/webp", _webp_vp8l_bytes(96, 144)) == (96, 144)
+
+    # Exact poster dimension boundaries: 32..480 accepted, 31 and 481 dropped
+    for w, h, ok in (
+        (POSTER_MIN_PX, POSTER_MIN_PX, True),
+        (POSTER_MAX_PX, POSTER_MAX_PX, True),
+        (POSTER_MIN_PX - 1, POSTER_MIN_PX, False),
+        (POSTER_MAX_PX + 1, POSTER_MAX_PX, False),
+    ):
+        b64 = base64.b64encode(_jpeg_bytes(w, h)).decode("ascii")
+        _id, stream = parse_stream_message(
+            _stream_payload(poster={"type": "image/jpeg", "data": b64, "source": "og"})
+        )
+        assert (stream.poster is not None) is ok, (w, h)
+
+    # Exact poster byte boundary: MAX_POSTER_BYTES accepted, +1 dropped
+    base_jpeg = _jpeg_bytes(64, 96)
+    exact_poster = base_jpeg + b"\x00" * (MAX_POSTER_BYTES - len(base_jpeg))
+    over_poster = exact_poster + b"\x00"
+    _id, s_ok = parse_stream_message(
+        _stream_payload(
+            poster={
+                "type": "image/jpeg",
+                "data": base64.b64encode(exact_poster).decode("ascii"),
+                "source": "img",
+            }
+        )
+    )
+    _id, s_drop = parse_stream_message(
+        _stream_payload(
+            poster={
+                "type": "image/jpeg",
+                "data": base64.b64encode(over_poster).decode("ascii"),
+                "source": "img",
+            }
+        )
+    )
+    assert s_ok.poster is not None and len(s_ok.poster.data) == MAX_POSTER_BYTES
+    assert s_drop.poster is None
+
+    # Exact favicon dimension & byte boundaries: 16..256 px, <= 8 KiB
+    for w, h, ok in (
+        (FAVICON_MIN_PX, FAVICON_MIN_PX, True),
+        (FAVICON_MAX_PX, FAVICON_MAX_PX, True),
+        (FAVICON_MIN_PX - 1, FAVICON_MIN_PX, False),
+        (FAVICON_MAX_PX + 1, FAVICON_MAX_PX, False),
+    ):
+        b64 = base64.b64encode(_jpeg_bytes(w, h)).decode("ascii")
+        _id, stream = parse_stream_message(
+            _stream_payload(favicon={"type": "image/jpeg", "data": b64})
+        )
+        assert (stream.favicon is not None) is ok, (w, h)
+
+    over_fav = _jpeg_bytes(32, 32) + b"\x00" * MAX_FAVICON_BYTES
+    _id, s_fav_drop = parse_stream_message(
+        _stream_payload(
+            favicon={"type": "image/jpeg", "data": base64.b64encode(over_fav).decode("ascii")}
+        )
+    )
+    assert s_fav_drop.favicon is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"headers": {"Referer": "https://a.example/\x00"}},
+        {"headers": {"Referer": "https://a.example/" + "a" * 5000}},
+        {"headers": {"Accept": "x", "X-Bad": "y"}},
+        {"variants": [{"url": "https://cdn.example/v.m3u8"} for _ in range(65)]},
+        {"audio_renditions": [{"group_id": "a", "name": f"A{i}"} for i in range(65)]},
+        {"subtitles": [{"url": f"https://s.example/{i}.vtt", "label": "En"} for i in range(129)]},
+        {"episodes": [{"number": i, "label": str(i)} for i in range(501)]},
+        {"episodes": [{"number": 1, "label": "   "}]},
+        {"metadata": {"title": "Show", "duration_s": float("inf")}},
+        {"metadata": {"title": "Show", "duration_s": -1.0}},
+        {"metadata": {"title": "Show", "episode": True}},
+        {"drm": "yes"},
+    ],
+)
+def test_stream_schema_enforces_list_and_value_bounds(overrides: dict[str, Any]) -> None:
+    from chromecastplaylist.core.webstream import parse_stream_message
+
+    with pytest.raises(WebStreamMessageInvalidError):
+        parse_stream_message(_stream_payload(**overrides))
+
+
+async def test_listener_async_on_stream_hook_and_stop_clears_last_stream_and_size_cap(
+    http: aiohttp.ClientSession,
+) -> None:
+    lst = ExtensionListener(0)
+    await lst.start()
+    try:
+        ws, _token = await pair(http, lst)
+        seen: list[str] = []
+
+        async def reject_once(stream: Any) -> str | None:
+            seen.append(stream.domain)
+            return "webstream_browser_only" if len(seen) == 1 else None
+
+        lst.on_stream = reject_once
+        await send(ws, "stream", **_stream_payload(id="s-async-1"))
+        ack1 = await recv(ws)
+        assert ack1["ok"] is False and ack1["code"] == "webstream_browser_only"
+        assert lst.last_stream is None
+
+        await send(ws, "stream", **_stream_payload(id="s-async-2"))
+        ack2 = await recv(ws)
+        assert ack2 == {"v": 1, "type": "stream_ack", "id": "s-async-2", "ok": True}
+        assert lst.last_stream is not None
+
+        # Oversized stream frame (> 256 KiB) closes with 1009
+        await ws.send_str(
+            json.dumps(
+                {
+                    "v": 1,
+                    "type": "stream",
+                    **_stream_payload(id="s-big"),
+                    "pad": "x" * ext.MAX_MESSAGE_BYTES,
+                }
+            )
+        )
+        assert await closed(ws) == aiohttp.WSCloseCode.MESSAGE_TOO_BIG
+    finally:
+        await lst.stop()
+    assert lst.last_stream is None

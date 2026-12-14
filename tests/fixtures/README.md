@@ -167,6 +167,27 @@ Subtitle details:
   charset logic should assert the decoded text, never the encoding name (project decision:
   charset detection is not trusted alone).
 
+## Web stream fixtures (FT2.4)
+
+| File | What it is |
+|---|---|
+| `webstream/main/v_high.m3u8` | Web stream main HLS 640x360 fMP4 variant |
+| `webstream/main/v_low.m3u8` | Web stream main HLS 320x180 fMP4 variant |
+| `webstream/main/master.m3u8` | Multi-variant HLS master (2 variants, 2 audio renditions, 1 subtitle) |
+| `webstream/ad/stream.m3u8` | Ad decoy HLS 320x180 4 s fMP4 stream |
+| `webstream/ad/master.m3u8` | Ad decoy HLS master |
+| `webstream/drm/stream.m3u8` | DRM-protected HLS media playlist (SAMPLE-AES Widevine) |
+| `webstream/drm/master.m3u8` | DRM-protected HLS master |
+| `webstream/plain.mp4` | Plain MP4 (320x180 H.264 + AAC, faststart) |
+| `webstream/preview.mp4` | Small preview decoy MP4 (160x90, 4 s) |
+| `webstream/subs_en.vtt` | English WebVTT subtitle |
+| `webstream/subs_fr.vtt` | French WebVTT subtitle |
+| `webstream/subs_es.vtt` | Spanish WebVTT subtitle |
+| `webstream/thumbs.vtt` | Thumbnail sprite VTT (`#xywh=`, must be skipped as subtitles) |
+| `webstream/poster_portrait.png` | Synthetic portrait poster (200x300 PNG) |
+| `webstream/poster_wide.png` | Synthetic wide poster (320x180 PNG) |
+| `webstream/favicon.png` | Synthetic site favicon (32x32 PNG) |
+
 ## ffprobe JSON
 
 `tests/fixtures/ffprobe/<name>.json` is the output of

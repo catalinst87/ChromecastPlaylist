@@ -448,6 +448,9 @@ Every stable code of `core/errors.py` with its user text (`USER_TEXT`, one table
 | `webstream_listen_failed` | The connection for the browser extension cannot start. Restart the app; if it keeps failing, another program may be using its port. |
 | `webstream_message_invalid` | The browser extension sent data the app cannot read. Reload the extension from the folder shown in Settings > Web stream. |
 | `webstream_extension_outdated` | The browser extension does not match this version of the app. Reload it from the folder shown in Settings > Web stream. |
+| `webstream_no_stream` | No video stream was found. Play the video in your browser first, then press Send to app again. |
+| `webstream_protected` | This video uses copy protection (DRM), so it can't be cast. |
+| `webstream_browser_only` | This video's server only answers inside the browser, so it can't be cast. |
 
 An unknown code (a newer server, a bug) is shown as "Something went wrong." (`GENERIC_TEXT`).
 

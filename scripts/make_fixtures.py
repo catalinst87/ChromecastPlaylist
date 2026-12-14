@@ -26,6 +26,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -331,6 +332,38 @@ def _write_bytes(data: bytes) -> Callable[[Path], None]:
         path.write_bytes(data)
 
     return write
+
+
+def vtt_text(lang: str) -> str:
+    """A five-cue WebVTT in ``lang`` (a key of ``CUES``)."""
+    cues = CUES[lang][2]
+    blocks = ["WEBVTT", ""]
+    for text, start in zip(cues, _CUE_START_S, strict=True):
+        end = start + _CUE_LEN_S
+        blocks.append(f"{_timestamp(start, '.')} --> {_timestamp(end, '.')}\n{text}\n")
+    return "\n".join(blocks)
+
+
+def thumbs_vtt_text() -> str:
+    """A thumbnail-sprite WebVTT carrying ``#xywh=`` coordinates (must be skipped as subtitles)."""
+    lines = ["WEBVTT", ""]
+    for i in range(5):
+        cue = f"00:00:{i * 2:02d}.000 --> 00:00:{i * 2 + 2:02d}.000"
+        lines += [cue, "sprite.jpg#xywh=0,0,80,45", ""]
+    return "\n".join(lines)
+
+
+def png_bytes(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    """Minimal valid RGB PNG written with stdlib ``zlib`` (no Pillow needed)."""
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(kind + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+    row = b"\x00" + bytes(rgb) * width
+    raw = zlib.compress(row * height, level=6)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
 
 
 # --------------------------------------------------------------------------------------
@@ -914,6 +947,232 @@ def fixture_specs(encoders: frozenset[str] | None = None) -> list[Fixture]:
                 writer=_write_encoded_srt(lang, codec, newline),
             )
         )
+
+    # ---- web stream fixtures (FT2.4) ----
+    hls_base = (
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-profile:v",
+        "baseline",
+        "-level:v",
+        "3.0",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        "48",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+        "-f",
+        "hls",
+        "-hls_time",
+        "2",
+        "-hls_playlist_type",
+        "vod",
+        "-hls_segment_type",
+        "fmp4",
+    )
+    specs += [
+        Fixture(
+            "webstream/main/v_high.m3u8",
+            "webstream",
+            "Web stream main HLS 640x360 fMP4 variant",
+            output_args=(
+                *hls_base,
+                "-b:v",
+                "400k",
+                "-hls_fmp4_init_filename",
+                "init_high.mp4",
+                "-hls_segment_filename",
+                "webstream/main/seg_high_%03d.m4s",
+            ),
+            needs=("libx264", "aac"),
+        ),
+        Fixture(
+            "webstream/main/v_low.m3u8",
+            "webstream",
+            "Web stream main HLS 320x180 fMP4 variant",
+            output_args=(
+                "-vf",
+                "scale=320:180",
+                *hls_base,
+                "-b:v",
+                "150k",
+                "-hls_fmp4_init_filename",
+                "init_low.mp4",
+                "-hls_segment_filename",
+                "webstream/main/seg_low_%03d.m4s",
+            ),
+            needs=("libx264", "aac"),
+        ),
+        Fixture(
+            "webstream/ad/stream.m3u8",
+            "webstream",
+            "Web stream ad decoy HLS 320x180 4 s fMP4 stream",
+            output_args=(
+                "-vf",
+                "scale=320:180,trim=duration=4,setpts=PTS-STARTPTS",
+                "-af",
+                "atrim=duration=4,asetpts=PTS-STARTPTS",
+                "-shortest",
+                *hls_base,
+                "-b:v",
+                "150k",
+                "-hls_fmp4_init_filename",
+                "init.mp4",
+                "-hls_segment_filename",
+                "webstream/ad/seg_%03d.m4s",
+            ),
+            needs=("libx264", "aac"),
+        ),
+        Fixture(
+            "webstream/plain.mp4",
+            "webstream",
+            "Web stream plain MP4 (320x180 H.264 + AAC, faststart)",
+            output_args=("-vf", "scale=320:180", *_h264("3.0"), *_AAC, *_FASTSTART),
+            needs=("libx264", "aac"),
+        ),
+        Fixture(
+            "webstream/preview.mp4",
+            "webstream",
+            "Web stream small preview decoy MP4 (160x90, 4 s)",
+            output_args=(
+                "-vf",
+                "scale=160:90,trim=duration=4,setpts=PTS-STARTPTS",
+                "-af",
+                "atrim=duration=4,asetpts=PTS-STARTPTS",
+                "-shortest",
+                *_h264("3.0"),
+                *_AAC,
+                *_FASTSTART,
+            ),
+            needs=("libx264", "aac"),
+        ),
+        Fixture(
+            "webstream/subs_en.vtt",
+            "webstream",
+            "Web stream English WebVTT subtitle",
+            kind="write",
+            writer=_write_bytes(vtt_text("en").encode("utf-8")),
+        ),
+        Fixture(
+            "webstream/subs_fr.vtt",
+            "webstream",
+            "Web stream French WebVTT subtitle",
+            kind="write",
+            writer=_write_bytes(vtt_text("fr").encode("utf-8")),
+        ),
+        Fixture(
+            "webstream/subs_es.vtt",
+            "webstream",
+            "Web stream Spanish WebVTT subtitle",
+            kind="write",
+            writer=_write_bytes(vtt_text("es").encode("utf-8")),
+        ),
+        Fixture(
+            "webstream/thumbs.vtt",
+            "webstream",
+            "Web stream thumbnail sprite VTT (#xywh=, must be skipped)",
+            kind="write",
+            writer=_write_bytes(thumbs_vtt_text().encode("utf-8")),
+        ),
+        Fixture(
+            "webstream/main/master.m3u8",
+            "webstream",
+            "Web stream multi-variant HLS master (2 variants, 2 audio renditions, 1 subtitle)",
+            kind="write",
+            depends=(
+                "webstream/main/v_high.m3u8",
+                "webstream/main/v_low.m3u8",
+                "webstream/subs_es.vtt",
+            ),
+            writer=_write_bytes(
+                b"#EXTM3U\n"
+                b"#EXT-X-VERSION:7\n"
+                b'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",'
+                b'DEFAULT=YES,AUTOSELECT=YES,CHANNELS="2"\n'
+                b'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Japanese",LANGUAGE="ja",'
+                b'DEFAULT=NO,AUTOSELECT=YES,CHANNELS="2",URI="v_low.m3u8"\n'
+                b'#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Spanish",LANGUAGE="es",'
+                b'DEFAULT=NO,URI="../subs_es.vtt"\n'
+                b"#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,FRAME-RATE=24.000,"
+                b'CODECS="avc1.42c01e,mp4a.40.2",AUDIO="audio",SUBTITLES="subs"\n'
+                b"v_high.m3u8\n"
+                b"#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180,FRAME-RATE=24.000,"
+                b'CODECS="avc1.42c01e,mp4a.40.2",AUDIO="audio",SUBTITLES="subs"\n'
+                b"v_low.m3u8\n"
+            ),
+        ),
+        Fixture(
+            "webstream/ad/master.m3u8",
+            "webstream",
+            "Web stream ad decoy HLS master",
+            kind="write",
+            depends=("webstream/ad/stream.m3u8",),
+            writer=_write_bytes(
+                b"#EXTM3U\n"
+                b"#EXT-X-VERSION:7\n"
+                b"#EXT-X-STREAM-INF:BANDWIDTH=250000,RESOLUTION=320x180,"
+                b'CODECS="avc1.42c01e,mp4a.40.2"\n'
+                b"stream.m3u8\n"
+            ),
+        ),
+        Fixture(
+            "webstream/drm/stream.m3u8",
+            "webstream",
+            "Web stream DRM-protected HLS media playlist (SAMPLE-AES Widevine)",
+            kind="write",
+            writer=_write_bytes(
+                b"#EXTM3U\n"
+                b"#EXT-X-VERSION:7\n"
+                b"#EXT-X-TARGETDURATION:2\n"
+                b'#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://license.invalid/key",'
+                b'KEYFORMAT="urn:uuid:00000000-0000-0000-0000-000000000001"\n'
+                b'#EXT-X-MAP:URI="../main/init_low.mp4"\n'
+                b"#EXTINF:2.0,\n"
+                b"../main/seg_low_000.m4s\n"
+                b"#EXT-X-ENDLIST\n"
+            ),
+        ),
+        Fixture(
+            "webstream/drm/master.m3u8",
+            "webstream",
+            "Web stream DRM-protected HLS master",
+            kind="write",
+            depends=("webstream/drm/stream.m3u8",),
+            writer=_write_bytes(
+                b"#EXTM3U\n"
+                b"#EXT-X-VERSION:7\n"
+                b"#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180,"
+                b'CODECS="avc1.42c01e,mp4a.40.2"\n'
+                b"stream.m3u8\n"
+            ),
+        ),
+        Fixture(
+            "webstream/poster_portrait.png",
+            "webstream",
+            "Web stream synthetic portrait poster (200x300 PNG)",
+            kind="write",
+            writer=_write_bytes(png_bytes(200, 300, (42, 74, 128))),
+        ),
+        Fixture(
+            "webstream/poster_wide.png",
+            "webstream",
+            "Web stream synthetic wide poster (320x180 PNG)",
+            kind="write",
+            writer=_write_bytes(png_bytes(320, 180, (128, 64, 48))),
+        ),
+        Fixture(
+            "webstream/favicon.png",
+            "webstream",
+            "Web stream synthetic site favicon (32x32 PNG)",
+            kind="write",
+            writer=_write_bytes(png_bytes(32, 32, (64, 160, 144))),
+        ),
+    ]
     return specs
 
 
@@ -964,7 +1223,7 @@ def build_command(
     if fixture.kind != "ffmpeg":
         raise ValueError(f"{fixture.name} is not an ffmpeg fixture")
     target = partial_path(out_dir / fixture.name)
-    output_args = list(fixture.output_args)
+    output_args = _prefix_output_paths(fixture.output_args, out_dir)
     # Explicit stream selection: one video, one audio, then the subtitle inputs.
     has_map = "-map" in output_args
     return [
@@ -989,6 +1248,15 @@ def _prefix_inputs(fixture: Fixture, out_dir: Path) -> list[str]:
     args = list(fixture.input_args)
     for i, item in enumerate(args):
         if i and args[i - 1] == "-i":
+            args[i] = str(out_dir / item)
+    return args
+
+
+def _prefix_output_paths(output_args: Sequence[str], out_dir: Path) -> list[str]:
+    """Rewrite relative ``-hls_segment_filename`` paths to live under ``out_dir``."""
+    args = list(output_args)
+    for i, item in enumerate(args):
+        if i and args[i - 1] == "-hls_segment_filename":
             args[i] = str(out_dir / item)
     return args
 

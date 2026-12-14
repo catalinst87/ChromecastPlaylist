@@ -50,8 +50,10 @@ from chromecastplaylist.core.errors import (
     WebStreamPairBusyError,
     WebStreamPairDeniedError,
     WebStreamPairExpiredError,
+    WebStreamProtectedError,
     user_text,
 )
+from chromecastplaylist.core.webstream import CapturedStream, parse_stream_message
 
 log = logging.getLogger(__name__)
 
@@ -90,19 +92,20 @@ _SCHEMA: Final[Mapping[str, Mapping[str, _Rule]]] = {
     "state": {"enabled": bool},
     "ping": {},
     "unpair": {},
+    "stream": {"id": 64},  # deep field validation runs in core.webstream.parse_stream_message
 }
 
 
 class _Stage(enum.Enum):
     NEW = enum.auto()  # nothing received yet: hello or pair_request
     PAIRING = enum.auto()  # waiting for the user's answer: pair_cancel, ping
-    PAIRED = enum.auto()  # the paired extension: state, ping, unpair
+    PAIRED = enum.auto()  # the paired extension: state, ping, unpair, stream
 
 
 _ALLOWED: Final[Mapping[_Stage, frozenset[str]]] = {
     _Stage.NEW: frozenset({"hello", "pair_request"}),
     _Stage.PAIRING: frozenset({"pair_cancel", "ping"}),  # ping keeps its service worker awake
-    _Stage.PAIRED: frozenset({"state", "ping", "unpair"}),
+    _Stage.PAIRED: frozenset({"state", "ping", "unpair", "stream"}),
 }
 
 
@@ -260,6 +263,7 @@ class _Pending:
 
 
 SavePairing = Callable[[Pairing | None], Awaitable[None]]
+StreamHandler = Callable[[CapturedStream], Awaitable[str | None] | str | None]
 
 
 async def _no_save(_pairing: Pairing | None) -> None:
@@ -290,7 +294,9 @@ class ExtensionListener:
         self._blocked_until = 0.0
         self._enabled = True
         self.state = ExtensionState()
+        self.last_stream: CapturedStream | None = None  # in memory only; cleared on stop/disconnect
         self.watcher: Callable[[ExtensionState], None] | None = None
+        self.on_stream: StreamHandler | None = None
 
     @property
     def port(self) -> int | None:
@@ -333,6 +339,7 @@ class ExtensionListener:
         self._end_request(None)
         await runner.cleanup()
         self._active = None
+        self.last_stream = None
         self._publish()
         log.info("browser extension listener stopped")
 
@@ -374,6 +381,7 @@ class ExtensionListener:
             return
         self._pairing = None
         active, self._active = self._active, None
+        self.last_stream = None
         log.info("browser extension disconnected")
         await self._persist()
         self._publish()
@@ -411,11 +419,11 @@ class ExtensionListener:
                     kind, data = parse_message(msg.data)
                     if kind not in _ALLOWED[conn.stage]:
                         raise WebStreamMessageInvalidError(f"{kind} now")
+                    await self._handle(conn, kind, data)
                 except (WebStreamMessageInvalidError, WebStreamExtensionOutdatedError) as exc:
                     log.info("browser extension listener: refused a message: %s", exc.code)
                     await self._fail(conn, exc.code)
                     break
-                await self._handle(conn, kind, data)
         finally:
             timer.cancel()
             sockets.discard(conn)
@@ -443,6 +451,54 @@ class ExtensionListener:
                 await self._send(conn, {"type": "pong"})
             case "unpair":
                 await self.disconnect()
+            case "stream":
+                await self._stream(conn, data)
+
+    async def _stream(self, conn: _Conn, data: Mapping[str, object]) -> None:
+        """Accept one captured stream (FT2.4) or answer with a refusal code without closing."""
+        req_id = str(data["id"])
+        try:
+            req_id, stream = parse_stream_message(data)
+        except WebStreamProtectedError as exc:
+            log.info("browser extension listener: refused a protected stream")
+            await self._send(
+                conn,
+                {
+                    "type": "stream_ack",
+                    "id": req_id,
+                    "ok": False,
+                    "code": exc.code,
+                    "message": user_text(exc.code),
+                },
+            )
+            return
+        handler = self.on_stream
+        if handler is not None:
+            result = handler(stream)
+            code = await result if isinstance(result, Awaitable) else result
+            if code is not None:
+                log.info("browser extension listener: stream refused (%s)", code)
+                await self._send(
+                    conn,
+                    {
+                        "type": "stream_ack",
+                        "id": req_id,
+                        "ok": False,
+                        "code": code,
+                        "message": user_text(code),
+                    },
+                )
+                return
+        self.last_stream = stream
+        log.info(
+            "browser extension stream received: %s (%s, %d variants, %d subtitles, %d episodes)",
+            stream.domain,
+            stream.kind,
+            len(stream.variants),
+            len(stream.subtitles),
+            len(stream.episodes),
+        )
+        await self._send(conn, {"type": "stream_ack", "id": req_id, "ok": True})
 
     async def _hello(self, conn: _Conn, token: str, enabled: bool) -> None:
         pairing = self._pairing

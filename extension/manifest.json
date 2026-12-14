@@ -4,8 +4,23 @@
   "version": "1.0.0",
   "description": "Send videos you play in this browser to your TV, through the ChromecastPlaylist app on this computer.",
   "minimum_chrome_version": "116",
-  "permissions": ["storage", "alarms"],
+  "permissions": ["storage", "alarms", "webRequest", "webNavigation", "history", "tabs"],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    }
+  ],
+  "commands": {
+    "send-stream": {
+      "suggested_key": { "default": "Alt+Shift+Y" },
+      "description": "Send the playing video to ChromecastPlaylist"
+    }
+  },
   "action": {
     "default_title": "ChromecastPlaylist",
     "default_popup": "popup.html",
