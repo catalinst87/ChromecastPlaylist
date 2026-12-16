@@ -244,3 +244,28 @@ QToolButton[swatch="true"] { min-width: ${swatch}px; max-width: ${swatch}px; min
     max-height: ${swatch}px; padding: 0; border: 1px solid $border_strong; border-radius: ${r_sm}px; }
 QToolButton[swatch="true"]:focus { border: 1px solid $accent_border; }
 QToolButton[swatch="true"]:disabled { background: $surface; border: 1px solid $border_subtle; }
+
+/* Web stream view (FT2.6, design 4.3-4.4) */
+QLabel[role="ws-title"] { font-size: 20px; font-weight: 600; background: transparent; }
+QLabel[role="ws-domain"] { font-size: ${caption_px}px; font-weight: 600; color: $text; background: transparent; }
+QFrame#WsStep { background: $surface_sunk; border: 1px solid $border_subtle; border-radius: ${r_md}px; }
+QFrame#WsStep QLabel { background: transparent; }
+QFrame#WsStep QLabel[wsDisc="true"] { background: $accent_tint; color: $accent_text;
+    border-radius: 12px; font-size: ${caption_px}px; font-weight: 600;
+    min-width: 24px; max-width: 24px; min-height: 24px; max-height: 24px; }
+QFrame#WsStep QLabel[wsDisc="ok"] { background: $surface; border: 1px solid $ok;
+    border-radius: 12px; min-width: 22px; max-width: 22px; min-height: 22px; max-height: 22px; }
+QLabel[wsChip="true"] { background: $surface_raised; color: $text_secondary;
+    border: 1px solid $border_subtle; border-radius: 6px; padding: 2px 8px;
+    font-size: ${caption_px}px; font-weight: 500; }
+QLabel[wsPill="true"] { background: $accent_tint; color: $accent_text;
+    border: 1px solid $accent_border; border-radius: 9px; padding: 1px 8px;
+    font-size: 11px; font-weight: 500; }
+QFrame#WsNotice { background: $surface_raised; border: 1px solid $border_subtle; border-radius: 10px; }
+QFrame#WsNotice QLabel { background: transparent; }
+QFrame#WsNotice[tone="progress"] { border-left: 3px solid $accent_border; }
+QFrame#WsNotice[tone="warn"] { border-left: 3px solid $warn; }
+QFrame#WsDivider { background: $border_subtle; max-height: 1px; min-height: 1px; border: none; }
+QProgressBar#WsResumeBar { background: $track; border: none; border-radius: 2px;
+    min-height: 4px; max-height: 4px; }
+QProgressBar#WsResumeBar::chunk { background: $slider_fill; border-radius: 2px; }

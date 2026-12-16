@@ -126,6 +126,7 @@ EDITABLE: Final = (
     "audio_languages",
     "subtitle_languages",
     "subtitle_style",
+    "web_stream_auto_next",
 )
 """The settings a web client may change (api.md 7.7); every other key is ``setting_not_allowed``."""
 

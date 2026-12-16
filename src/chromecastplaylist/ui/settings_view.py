@@ -441,6 +441,7 @@ class SettingsView(QWidget):
         status.addWidget(self.extension_error)
         self.extension_hint = QLabel(wordWrap=True)
         self.extension_hint.setProperty("role", "secondary")
+        self.extension_hint.setProperty("hinted", True)
         self._section(
             WEB_STREAM_TAB,
             _tr("Browser extension"),
@@ -449,8 +450,27 @@ class SettingsView(QWidget):
                 ("extension_connect", _tr("Connect a browser"), self.extension_hint),
             ],
         )
-        self.extension_hint.setMinimumWidth(LABEL_WIDTH)
         self.extension: ExtensionState = ExtensionState()
+
+        # Web stream > Playback (FT2.6, design 4.6)
+        self.web_autostart = QCheckBox(_tr("Start playing on the TV"))
+        autostart_hint = QLabel(
+            _tr("Only when nothing else plays. Otherwise it waits in Web stream.")
+        )
+        autostart_hint.setProperty("role", "caption")
+        autostart_hint.setWordWrap(True)
+        autostart_box = QVBoxLayout()
+        autostart_box.setContentsMargins(0, 0, 0, 0)
+        autostart_box.setSpacing(SPACING["s1"])
+        autostart_box.addWidget(self.web_autostart)
+        autostart_box.addWidget(autostart_hint)
+        self._section(
+            WEB_STREAM_TAB,
+            _tr("Playback"),
+            [
+                ("web_stream_autostart", _tr("When you send a video"), _hinted(autostart_box)),
+            ],
+        )
 
         # Advanced
         self.ffmpeg_path = QLineEdit()
@@ -619,6 +639,7 @@ class SettingsView(QWidget):
         check(self.connect_last, "connect_last_device")
         check(self.subtitles, "subtitles_enabled")
         check(self.web_enabled, "web_interface_enabled")
+        check(self.web_autostart, "web_stream_autostart")
         combo(self.on_quit, "on_quit")
         combo(self.quality, "video_quality")
         combo(self.hardware, "hardware_accel")
@@ -706,13 +727,14 @@ class SettingsView(QWidget):
         self.settings = s = settings
         widgets: list[QWidget] = [*self.fields.values(), self.port_first, self.port_last]
         widgets += [self.subtitle_languages, self.audio_languages, self.ffmpeg_path, self.temp_dir]
-        widgets += [self.web_bind, self.web_port, self.temp_cap, self.roots]
+        widgets += [self.web_bind, self.web_port, self.temp_cap, self.roots, self.web_autostart]
         for w in widgets:
             w.blockSignals(True)
         self.resume.setChecked(s.resume_on_play)
         self.connect_last.setChecked(s.connect_last_device)
         self.subtitles.setChecked(s.subtitles_enabled)
         self.web_enabled.setChecked(s.web_interface_enabled)
+        self.web_autostart.setChecked(s.web_stream_autostart)
         for box, value in (
             (self.on_quit, s.on_quit),
             (self.quality, s.video_quality),

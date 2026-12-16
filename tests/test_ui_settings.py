@@ -1095,7 +1095,7 @@ def test_five_tabs_in_order_with_their_sections(qtbot: Any) -> None:
     assert sections(view, PLAYBACK_TAB) == ["Playback", "Subtitles and audio"]
     assert sections(view, APPEARANCE_TAB) == ["Appearance", "Advanced"]
     assert sections(view, NETWORK_TAB) == ["Network", "Web interface"]
-    assert sections(view, WEB_STREAM_TAB) == ["Browser extension"]
+    assert sections(view, WEB_STREAM_TAB) == ["Browser extension", "Playback"]
     assert sections(view, ABOUT_TAB) == []
     assert view.pages[ABOUT_TAB].widget().isAncestorOf(view.about_hero)
     assert view.pages[ABOUT_TAB].widget().isAncestorOf(view.about_signal)

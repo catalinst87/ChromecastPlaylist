@@ -29,12 +29,14 @@ duration, watched mark, the languages of the remembered audio and subtitle choic
 import math
 import os
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from chromecastplaylist.core.commands import MAX_SUBTITLE_DELAY_MS
 from chromecastplaylist.core.models import PlayMode
 from chromecastplaylist.core.playlists import path_value
+from chromecastplaylist.core.webstream import web_stream_fingerprint
 
 MAX_LANGUAGE_LENGTH = 35  # BCP 47 tags fit; anything longer in the store is not a language
 
@@ -188,7 +190,7 @@ def load_choices(conn: sqlite3.Connection, fingerprint: str) -> FileChoices:
 def save_choices(
     conn: sqlite3.Connection,
     fingerprint: str,
-    path: Path,
+    path: Path | None,
     duration: float | None,
     choices: FileChoices,
 ) -> None:
@@ -203,7 +205,7 @@ def save_choices(
         " subtitle_lang = excluded.subtitle_lang",
         (
             fingerprint,
-            path_value(path),
+            "" if path is None else path_value(path),
             duration,
             choices.audio_index,
             choices.subtitle_id,
@@ -223,4 +225,69 @@ def mark_watched(
         " ON CONFLICT(fingerprint) DO UPDATE SET watched = 1, last_path = excluded.last_path,"
         " duration_s = excluded.duration_s",
         (fingerprint, path_value(path), duration),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class WebResume:
+    """Persisted resume position, duration and watched mark for one normalised web page URL."""
+
+    position: float = 0.0
+    duration: float | None = None
+    watched: bool = False
+
+
+def load_web_resume(conn: sqlite3.Connection, page_keys: Sequence[str]) -> dict[str, WebResume]:
+    """Read stored resume/watched rows for ``page_keys`` (keyed by ``page_key``).
+
+    Rows live in ``media`` with ``fingerprint = 'web:<page_key>'`` and empty ``last_path``, so
+    no raw URL is written to disk and local playlist queries ignore them.
+    """
+    unique = list(dict.fromkeys(k for k in page_keys if k))
+    if not unique:
+        return {}
+    fps = [web_stream_fingerprint(k) for k in unique]
+    placeholders = ",".join("?" for _ in fps)
+    rows = conn.execute(
+        f"SELECT fingerprint, resume_pos_s, duration_s, watched FROM media"  # noqa: S608
+        f" WHERE fingerprint IN ({placeholders})",
+        fps,
+    ).fetchall()
+    out: dict[str, WebResume] = {}
+    for fp, pos, duration, watched in rows:
+        if not isinstance(fp, str) or not fp.startswith("web:"):
+            continue
+        key = fp.removeprefix("web:")
+        pos_f = (
+            float(pos)
+            if not isinstance(pos, bool)
+            and isinstance(pos, int | float)
+            and math.isfinite(pos)
+            and pos >= 0
+            else 0.0
+        )
+        out[key] = WebResume(pos_f, _duration(duration), watched == 1)
+    return out
+
+
+def save_web_resume(
+    conn: sqlite3.Connection,
+    page_key: str,
+    position: float,
+    duration: float | None,
+    *,
+    watched: bool = False,
+) -> None:
+    """Upsert the resume position (and monotonic watched mark) for one web page key."""
+    fp = web_stream_fingerprint(page_key)
+    pos = float(position) if math.isfinite(position) and position > 0 else 0.0
+    dur = _duration(duration)
+    conn.execute(
+        "INSERT INTO media (fingerprint, last_path, duration_s, resume_pos_s, watched)"
+        " VALUES (?, '', ?, ?, ?)"
+        " ON CONFLICT(fingerprint) DO UPDATE SET"
+        " duration_s = COALESCE(excluded.duration_s, media.duration_s),"
+        " resume_pos_s = excluded.resume_pos_s,"
+        " watched = MAX(COALESCE(media.watched, 0), excluded.watched)",
+        (fp, dur, pos, 1 if watched else 0),
     )

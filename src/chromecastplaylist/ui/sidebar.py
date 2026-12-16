@@ -30,8 +30,9 @@ class View(IntEnum):
     PLAYLIST = 0
     QUEUE = 1
     LIBRARY = 2
-    DEVICES = 3
-    SETTINGS = 4
+    WEB_STREAM = 3
+    DEVICES = 4
+    SETTINGS = 5
 
 
 def _tr(text: str) -> str:
@@ -42,6 +43,7 @@ _NAV = (
     (View.PLAYLIST, "Playlist", "list"),
     (View.QUEUE, "Queue", "layers"),
     (View.LIBRARY, "Library", "folder"),
+    (View.WEB_STREAM, "Web stream", "tv-minimal-play"),
     (View.DEVICES, "Devices", "monitor"),
     (View.SETTINGS, "Settings", "settings"),
 )

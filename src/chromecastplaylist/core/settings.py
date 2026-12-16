@@ -156,6 +156,8 @@ class Settings:
     web_bind: str = "0.0.0.0"  # noqa: S104  # phones are on the LAN; off by default, PIN
     web_roots: tuple[str, ...] = ()
     subtitle_style: SubtitleStyle = field(default_factory=SubtitleStyle)  # M5.6.6, M3.4.2
+    web_stream_autostart: bool = True  # FT2.6 (decision 5): play sent stream when TV is idle
+    web_stream_auto_next: bool = True  # FT2.6/FT2.7 (decision 6): Autoplay switch in the card
 
 
 def validate(s: Settings) -> Settings:
@@ -218,6 +220,8 @@ TOML_KEYS: dict[str, tuple[str, str]] = {
     "web_roots": ("web", "roots"),
     "web_pin": ("web", "pin"),
     "subtitle_style": ("subtitles", "style"),
+    "web_stream_autostart": ("web_stream", "autostart"),
+    "web_stream_auto_next": ("web_stream", "auto_next"),
 }
 """Setting name -> (TOML table, key). ``web_pin`` is the PIN of :class:`StoredSettings`."""
 

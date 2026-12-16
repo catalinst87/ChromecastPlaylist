@@ -106,6 +106,7 @@ class PlanChoices:
     audio_index: int | None = None
     surround: SurroundMode = SurroundMode.STEREO
     burn_subtitle_index: int | None = None
+    allow_direct: bool = True
 
 
 # ---------------------------------------------------------------------------------------------
@@ -353,7 +354,13 @@ def plan(
     video_index = video.index if video is not None else None
     audio_index = audio.index if audio is not None else None
 
-    if audio_copy_ok and not container_issues and not extra and not video_dropped:
+    if (
+        audio_copy_ok
+        and not container_issues
+        and not extra
+        and not video_dropped
+        and choices.allow_direct
+    ):
         return PlayPlan(
             mode=PlayMode.DIRECT,
             container=media.container,
@@ -368,6 +375,8 @@ def plan(
             reasons = [*notes, *container_issues]
             if extra:
                 reasons.append(make_reason("extra_streams"))
+            if not choices.allow_direct and not container_issues and not extra:
+                reasons.append(make_reason("web_stream_relay"))
             return PlayPlan(
                 mode=PlayMode.REMUX,
                 container=container,

@@ -7,16 +7,17 @@ URL, cookie, header or raw image byte is marked ``repr=False`` so logs never lea
 import base64
 import binascii
 import enum
+import hashlib
 import logging
 import math
 import re
 import struct
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Final
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from chromecastplaylist.core.errors import WebStreamMessageInvalidError, WebStreamProtectedError
 
@@ -53,6 +54,9 @@ ALLOWED_HEADERS: Final[Mapping[str, str]] = MappingProxyType(
 
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 _WHITESPACE_RE: Final = re.compile(r"\s+")
+_TRACKING_PARAM_RE: Final = re.compile(r"^(?:utm_|fbclid$|gclid$|ref$|si$)", re.IGNORECASE)
+_VIDEO_CODEC_PREFIXES: Final = ("avc1.", "avc3.", "hvc1.", "hev1.", "vp09.", "vp08.", "av01.")
+_VIDEO_CODEC_EXACT: Final = frozenset({"vp8", "vp9", "h264", "hevc", "av1"})
 
 LOCAL_PROTOCOL_WHITELIST: Final = "file"
 RELAY_PROTOCOL_WHITELIST: Final = "file,http,tcp"
@@ -192,6 +196,74 @@ def fnv1a_32(title: str) -> int:
 def poster_shift(title: str) -> int:
     """Default-poster hue shift (0..11) shared by desktop, phone and extension (design 4.3a)."""
     return fnv1a_32(title) % 12
+
+
+def constant_query_params(urls: Iterable[str]) -> frozenset[str]:
+    """Query parameter names whose value is identical across every URL in ``urls`` (FT2.11)."""
+    parsed: list[dict[str, str]] = []
+    for raw in urls:
+        parts = urlsplit(raw)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return frozenset()
+        first_seen: dict[str, str] = {}
+        for k, v in parse_qsl(parts.query, keep_blank_values=True):
+            first_seen.setdefault(k, v)
+        parsed.append(first_seen)
+    if len(parsed) < 2:
+        return frozenset()
+    head = parsed[0]
+    return frozenset(k.lower() for k, v in head.items() if all(p.get(k) == v for p in parsed[1:]))
+
+
+def normalise_page_url(url: str, ignore_params: Iterable[str] = ()) -> str:
+    """Normalise a web page URL identically to ``extension/capture.js:normaliseUrl`` (FT2.6)."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if not scheme or not host:
+        return url
+    if host.startswith("www."):
+        host = host[4:]
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        return url
+    default_port = 80 if scheme == "http" else 443 if scheme == "https" else None
+    netloc = host if port is None or port == default_port else f"{host}:{port}"
+    path = parts.path.rstrip("/").lower()
+    ignored = {p.lower() for p in ignore_params}
+    params = sorted(
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not _TRACKING_PARAM_RE.match(k) and k.lower() not in ignored
+    )
+    query = urlencode(params)
+    return f"{scheme}://{netloc}{path}" + (f"?{query}" if query else "")
+
+
+def page_key(url: str, ignore_params: Iterable[str] = ()) -> str:
+    """Opaque 32-hex key for a normalised page URL (never leaks the URL in snapshots or SQLite)."""
+    return hashlib.sha256(normalise_page_url(url, ignore_params).encode("utf-8")).hexdigest()[:32]
+
+
+def web_stream_fingerprint(key: str) -> str:
+    """``media.fingerprint`` key for a web stream's persisted resume and watched record."""
+    return f"web:{key}"
+
+
+def variant_lists_video(variant: StreamVariant) -> bool:
+    """True when an HLS variant advertises video (resolution or a video codec tag, lesson L7)."""
+    if variant.width is not None or variant.height is not None:
+        return True
+    if not variant.codecs:
+        return False
+    for part in variant.codecs.split(","):
+        tag = part.strip().lower()
+        if tag in _VIDEO_CODEC_EXACT or tag.startswith(_VIDEO_CODEC_PREFIXES):
+            return True
+    return False
 
 
 def parse_image_dimensions(content_type: str, data: bytes) -> tuple[int, int] | None:

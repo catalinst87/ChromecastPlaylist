@@ -12,7 +12,7 @@ from PySide6.QtCore import QCoreApplication, QPoint, Qt, Signal
 from PySide6.QtWidgets import QFrame, QLabel, QMenu, QStackedWidget, QVBoxLayout, QWidget
 
 from chromecastplaylist.core.commands import Pause, Play, PlayItem, RemoveItems
-from chromecastplaylist.core.events import PlayerState, QueueEntry, Snapshot
+from chromecastplaylist.core.events import PlaybackSource, PlayerState, QueueEntry, Snapshot
 from chromecastplaylist.core.playlists import RepeatMode
 from chromecastplaylist.ui import derived
 from chromecastplaylist.ui.icons import set_action_icon, set_icon
@@ -129,8 +129,10 @@ class QueueView(QWidget):
         info = playlist_info(s, active)
         entries = s.queue.entries
         self.shuffled = info.shuffle if info is not None else False
+        web_active = s.web_stream.current_source is PlaybackSource.WEB_STREAM
+        current = None if web_active else s.queue.current_item_id
         self.model.set_rows(active, entries)
-        self.model.set_play(s.queue.current_item_id, s.state, derived.mode(s))
+        self.model.set_play(current, s.state, None if web_active else derived.mode(s))
         self.model.set_progress(s.progress)
         shuffled = _tr(" · shuffled") if self.shuffled else ""  # explains the missing grips
         self.meta.setText(meta_text(entries) + shuffled)

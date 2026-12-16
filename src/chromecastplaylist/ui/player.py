@@ -71,6 +71,7 @@ from chromecastplaylist.core.commands import (
 from chromecastplaylist.core.events import (
     AudioSummary,
     MediaSummary,
+    PlaybackSource,
     PlayerState,
     PlaylistInfo,
     Progress,
@@ -80,6 +81,7 @@ from chromecastplaylist.core.events import (
     TrackKind,
     TrackState,
     VideoSummary,
+    WebStreamPhase,
 )
 from chromecastplaylist.core.models import COPY, HdrFormat, PlayMode, PlayPlan
 from chromecastplaylist.core.playlists import RepeatMode
@@ -471,12 +473,27 @@ def current_entry(s: Snapshot) -> QueueEntry | None:
     return next((e for e in s.queue.entries if e.item_id == s.queue.current_item_id), None)
 
 
+def playing_title(s: Snapshot) -> str | None:
+    """Title for the player bar and Now Playing panel: web stream title or current queue item."""
+    if s.web_stream.current_source is PlaybackSource.WEB_STREAM:
+        if s.web_stream.playing_title:
+            return s.web_stream.playing_title
+        return s.web_stream.stream.title if s.web_stream.stream is not None else None
+    entry = current_entry(s)
+    return None if entry is None else entry.title
+
+
 def active_playlist(s: Snapshot) -> PlaylistInfo | None:
     return next((p for p in s.playlists.playlists if p.playlist_id == s.playlists.active_id), None)
 
 
 def status_line(s: Snapshot, m: UiMemory, now: float) -> str:
     """The text under the title (spec 5.7), first match wins."""
+    if (
+        s.web_stream.current_source is PlaybackSource.WEB_STREAM
+        and s.web_stream.phase is WebStreamPhase.REFRESHING
+    ):
+        return _tr("Switching...")
     kind = derived.switching(m, s, now)
     if kind is not None:
         return _tr(_SWITCH_TEXT[kind])
@@ -517,11 +534,13 @@ def controls(s: Snapshot, m: UiMemory, now: float) -> Controls:
     released = s.devices.selected is not None and (derived.takeover(m) or derived.device_lost(m))
     transport = has_device and not released and status is not DeviceStatus.RECONNECTING
     loaded = not derived.nothing_loaded(s)
+    web = s.web_stream.current_source is PlaybackSource.WEB_STREAM
+    has_playable = (bool(s.web_stream.stream) or loaded) if web else bool(s.queue.entries)
     return Controls(
         has_device=has_device,
-        play=(transport or released) and bool(s.queue.entries),
-        transport=transport,
-        playlist=transport and active_playlist(s) is not None,
+        play=(transport or released) and has_playable,
+        transport=transport and not web,
+        playlist=transport and not web and active_playlist(s) is not None,
         stop=transport and loaded and s.state is not PlayerState.FINISHED,
         seek=transport
         and loaded
@@ -1175,11 +1194,12 @@ class PlayerBar(QFrame):
     def show_state(self, s: Snapshot, m: UiMemory, now: float) -> None:
         self._snapshot = s
         c = controls(s, m, now)
-        entry = current_entry(s)
-        loaded = not derived.nothing_loaded(s)
-        self.title.set_full_text(
-            entry.title if loaded and entry is not None else _tr("Nothing playing")
+        title = playing_title(s)
+        web = s.web_stream.current_source is PlaybackSource.WEB_STREAM
+        loaded = not derived.nothing_loaded(s) or (
+            web and s.web_stream.phase is WebStreamPhase.REFRESHING
         )
+        self.title.set_full_text(title if loaded and title is not None else _tr("Nothing playing"))
         self.status.setText(status_line(s, m, now))
 
         playing = s.state in _PLAYING and not c.take_back
@@ -1204,7 +1224,12 @@ class PlayerBar(QFrame):
         self.shuffle_button.setChecked(self._shuffle)
         set_icon(self.shuffle_button, "shuffle", "accent-text" if self._shuffle else "text")
         self.shuffle_button.setAccessibleName(shuffle_name)
-        _enable(self.shuffle_button, c.playlist, shuffle_name, c.has_device)
+        _enable(
+            self.shuffle_button,
+            c.playlist,
+            _tr("Not used for web streams") if web else shuffle_name,
+            c.has_device,
+        )
         self.repeat_button.setChecked(self._repeat is not RepeatMode.OFF)
         self.repeat_button.setAccessibleName(repeat_name)
         set_icon(
@@ -1212,7 +1237,12 @@ class PlayerBar(QFrame):
             "repeat-1" if self._repeat is RepeatMode.ONE else "repeat",
             "text" if self._repeat is RepeatMode.OFF else "accent-text",  # on: accent (spec 2)
         )
-        _enable(self.repeat_button, c.playlist, repeat_name, c.has_device)
+        _enable(
+            self.repeat_button,
+            c.playlist,
+            _tr("Not used for web streams") if web else repeat_name,
+            c.has_device,
+        )
 
         self.seek.shimmer = derived.switching(m, s, now) is not None
         self.seek.set_progress(s.progress, s.state in _LOADING)
@@ -1363,6 +1393,9 @@ class _KvRow(QWidget):
         row.addWidget(self.key_label)
         row.addWidget(self.value_label, 1)
 
+    def set_key(self, text: str) -> None:
+        self.key_label.setText(text)
+
     def set_value(self, text: str | None, *, accent: bool = False) -> None:
         if text is None:
             self.hide()
@@ -1411,6 +1444,10 @@ class _SectionBox(QWidget):
         self._col.addLayout(hdr)
         for widget in rows:
             self._col.addWidget(widget)
+
+    def set_header(self, icon_name: str, title: str) -> None:
+        set_icon(self.icon_label, icon_name, "accent-text", 14)
+        self.heading_label.setText(title.upper())
 
     def set_row_gap(self, px: int) -> None:
         self._col.setSpacing(px)
@@ -1930,8 +1967,8 @@ class NowPlayingView(QWidget):
             self._sync_visibility()
             return
 
-        entry = current_entry(s)
-        self.title.set_full_text(entry.title if entry is not None else _tr("Nothing playing"))
+        title = playing_title(s)
+        self.title.set_full_text(title if title is not None else _tr("Nothing playing"))
         device = selected_device(s)
         self._has_device = device is not None
         self.device.setText(_tr("on {device}").format(device=device.name) if device else "")
@@ -1978,9 +2015,22 @@ class NowPlayingView(QWidget):
 
         if media is not None:
             self._show_file = True
-            self.file_container_row.set_value(format_file_container(media))
-            self.file_length_row.set_value(format_file_length(media))
-            self.file_chapters_row.set_value(format_chapters(media.chapter_count))
+            if media.source is not None:
+                self.file_section.set_header("globe", _tr("Source"))
+                self.file_container_row.set_key(_tr("Site"))
+                self.file_container_row.set_value(media.source.domain)
+                self.file_length_row.set_key(_tr("Server"))
+                self.file_length_row.set_value(media.source.server_label)
+                self.file_chapters_row.set_key(_tr("Sent from"))
+                self.file_chapters_row.set_value(media.source.browser)
+            else:
+                self.file_section.set_header("info", _tr("File"))
+                self.file_container_row.set_key(_tr("Container"))
+                self.file_container_row.set_value(format_file_container(media))
+                self.file_length_row.set_key(_tr("Length"))
+                self.file_length_row.set_value(format_file_length(media))
+                self.file_chapters_row.set_key(_tr("Chapters"))
+                self.file_chapters_row.set_value(format_chapters(media.chapter_count))
         else:
             self._show_file = False
 

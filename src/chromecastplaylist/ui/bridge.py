@@ -31,11 +31,13 @@ from chromecastplaylist.core.events import (
     ThumbnailsChanged,
     TracksChanged,
     VolumeChanged,
+    WebStreamChanged,
 )
 from chromecastplaylist.core.extension_listener import ExtensionState
 from chromecastplaylist.core.net import web_url
 from chromecastplaylist.core.profile_probe import Ask
 from chromecastplaylist.core.service import CoreService
+from chromecastplaylist.core.webstream import CapturedImage
 from chromecastplaylist.ui import derived
 
 log = logging.getLogger(__name__)
@@ -53,6 +55,7 @@ _SECTION_SIGNALS: dict[type[Event], str] = {
     ThumbnailsChanged: "thumbnailsChanged",
     PowerChanged: "powerChanged",
     MediaChanged: "mediaChanged",
+    WebStreamChanged: "webStreamChanged",
 }
 
 
@@ -72,6 +75,7 @@ class CoreBridge(QObject):
     thumbnailsChanged = Signal(object)  # ThumbnailInfo | None
     powerChanged = Signal(object)  # PowerState
     mediaChanged = Signal(object)  # MediaSummary | None
+    webStreamChanged = Signal(object)  # WebStreamState
     errorOccurred = Signal(str, object, bool)  # code, item_id (str | None), skipped
     extensionChanged = Signal(object)  # ExtensionState (Qt-only: holds the pairing code)
 
@@ -129,6 +133,18 @@ class CoreBridge(QObject):
     def disconnect_extension(self) -> None:
         """Forget the paired browser (its token stops working)."""
         self._service.disconnect_extension()
+
+    def web_stream_poster(self) -> CapturedImage | None:
+        """In-memory poster bytes of the latest web stream (Qt-only; never in snapshots)."""
+        return self._service.web_stream_poster()
+
+    def web_stream_favicon(self) -> CapturedImage | None:
+        """In-memory site favicon bytes of the latest web stream (Qt-only; never in snapshots)."""
+        return self._service.web_stream_favicon()
+
+    def web_stream_page_url(self, episode_index: int | None = None) -> str | None:
+        """Raw page URL for Open/Copy page actions (Qt-only; never in snapshots)."""
+        return self._service.web_stream_page_url(episode_index)
 
     def ffmpeg_command(self) -> str | None:
         """The current job's ffmpeg command with full paths (Qt-only query, M6.6.2)."""

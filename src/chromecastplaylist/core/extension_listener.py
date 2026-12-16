@@ -388,6 +388,14 @@ class ExtensionListener:
         if active is not None:
             _close_soon(active, lambda: self._fail(active, WebStreamNotConnectedError.code))
 
+    async def send_command(self, message: dict[str, object]) -> bool:
+        """Send one protocol message to the paired online extension (False if offline or off)."""
+        conn = self._active
+        if conn is None or conn.ws.closed or not self._enabled:
+            return False
+        await self._send(conn, message)
+        return True
+
     # ---- the socket -------------------------------------------------------------------------
 
     async def _socket(self, request: web.Request) -> web.StreamResponse:

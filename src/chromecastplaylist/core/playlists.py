@@ -449,6 +449,6 @@ def watched_media(conn: sqlite3.Connection) -> tuple[frozenset[Path], frozenset[
     """Paths and fingerprints of media marked watched (M5.3 sets the mark)."""
     rows = conn.execute("SELECT last_path, fingerprint FROM media WHERE watched = 1").fetchall()
     return (
-        frozenset(_path_from(path) for path, _ in rows if isinstance(path, str | bytes)),
+        frozenset(_path_from(path) for path, _ in rows if isinstance(path, str | bytes) and path),
         frozenset(fingerprint for _, fingerprint in rows),
     )

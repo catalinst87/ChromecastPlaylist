@@ -89,6 +89,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+import aiohttp
+
 from chromecastplaylist.core import (
     decision,
     device_manager,
@@ -123,6 +125,8 @@ from chromecastplaylist.core.commands import (
     AddItems,
     AddManualDevice,
     CancelPendingShutdown,
+    CancelWebStreamWait,
+    ClearWebStream,
     Command,
     CreatePlaylist,
     DedupePlaylist,
@@ -137,6 +141,7 @@ from chromecastplaylist.core.commands import (
     Play,
     PlayItem,
     PlayNext,
+    PlayWebStream,
     PowerOffNow,
     Previous,
     Reload,
@@ -192,9 +197,15 @@ from chromecastplaylist.core.errors import (
     ProfileProbeError,
     StoreError,
     SubtitleExtractError,
+    SubtitleReadError,
+    SubtitleTooLargeError,
     SubtitleTrackError,
     TranscodeError,
     UnsupportedPlanError,
+    WebStreamExpiredError,
+    WebStreamNotReadyError,
+    WebStreamNoVideoError,
+    WebStreamProtectedError,
 )
 from chromecastplaylist.core.events import (
     DevicesChanged,
@@ -203,11 +214,13 @@ from chromecastplaylist.core.events import (
     ErrorOccurred,
     Event,
     EventThrottle,
+    ExtensionStatus,
     ManualDevice,
     MediaChanged,
     MediaSummary,
     PlanChanged,
     PlanInfo,
+    PlaybackSource,
     PlayerState,
     PlaylistInfo,
     PlaylistsChanged,
@@ -226,10 +239,18 @@ from chromecastplaylist.core.events import (
     ThumbnailsChanged,
     ThumbnailStatus,
     Track,
+    TrackKind,
     TracksChanged,
     TrackState,
     VolumeChanged,
     VolumeState,
+    WebSourceSummary,
+    WebStreamChanged,
+    WebStreamEpisode,
+    WebStreamExtension,
+    WebStreamPhase,
+    WebStreamState,
+    WebStreamSummary,
     profile_options,
 )
 from chromecastplaylist.core.ffmpeg import FfmpegTools, find_tools_async
@@ -248,8 +269,9 @@ from chromecastplaylist.core.net import local_address_for
 from chromecastplaylist.core.playback import EndReason, LoadEnded, PlaybackMachine
 from chromecastplaylist.core.playlists import Playlist
 from chromecastplaylist.core.power import PowerAdapter, default_power_adapter
-from chromecastplaylist.core.probe import probe, probe_document
-from chromecastplaylist.core.resume import FileChoices, MediaNote, ResumeRule
+from chromecastplaylist.core.probe import probe, probe_document, probe_relay
+from chromecastplaylist.core.relay import LoopbackRelay, RelaySession
+from chromecastplaylist.core.resume import FileChoices, MediaNote, ResumeRule, WebResume
 from chromecastplaylist.core.seek import Build, RestartingStream, TimelineMapper
 from chromecastplaylist.core.server import MediaServer, SubtitleSource, content_type_for
 from chromecastplaylist.core.settings import HardwareAccel, OnQuit, Settings
@@ -260,8 +282,10 @@ from chromecastplaylist.core.subtitles import (
     EmbeddedSubtitleWorker,
     ExternalSubtitle,
     SubtitleCache,
+    decode_subtitle_bytes,
     discover_external,
     manual_subtitle,
+    to_webvtt,
 )
 from chromecastplaylist.core.track_select import select_tracks
 from chromecastplaylist.core.transcode import (
@@ -269,6 +293,15 @@ from chromecastplaylist.core.transcode import (
     build_remux_command,
     build_video_transcode_command,
     planned_audio_codec,
+)
+from chromecastplaylist.core.webstream import (
+    CapturedImage,
+    CapturedStream,
+    CapturedSubtitle,
+    constant_query_params,
+    page_key,
+    variant_lists_video,
+    web_stream_fingerprint,
 )
 
 log = logging.getLogger(__name__)
@@ -285,6 +318,7 @@ SEEK_SAVE_DELAY_S = 1.0  # a burst of seeks writes the memory once, this long af
 DURATION_PROBES = 2  # background duration probes at a time (M7.23.4)
 DURATION_EMIT_EVERY = 20  # the rows follow after this many found durations (and at the end)
 SAVE_INTERVAL_S = 5.0  # while playing, the position goes into the memory this often (M5.3.1)
+WEB_REFRESH_TIMEOUT_S = 20.0  # how long an expiry re-capture waits for the extension (FT2.6)
 _UNSET = object()  # CoreService(resume_on_play=) not given
 SEEK_REACHED_SLACK_S = 2.0  # a reported position this close to a seek target confirms it (M5.4.5)
 # Gen1 acks a SEEK with PLAYING and buffers about 0.5 s later (M6.15.4 spike): an ack with no
@@ -427,6 +461,35 @@ class _ReloadFullSubtitles:
     generation: int
 
 
+@dataclass(frozen=True, slots=True)
+class _WebStreamReceived:
+    """Internal: a captured web stream arrived from the paired browser extension (FT2.6)."""
+
+    stream: CapturedStream
+
+
+@dataclass(frozen=True, slots=True)
+class _WebStreamExpired:
+    """Internal: the active loopback relay session hit upstream 403/410 (FT2.6)."""
+
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class _WebStreamRelayFailed:
+    """Internal: the ffmpeg job failed on a web stream due to a relay/upstream error."""
+
+    token: str
+    code: str
+
+
+@dataclass(frozen=True, slots=True)
+class _WebStreamRefreshTimeout:
+    """Internal: an expiry re-capture did not receive a fresh stream in time."""
+
+    token: int
+
+
 type _Queued = (
     Command
     | LoadEnded
@@ -444,6 +507,10 @@ type _Queued = (
     | _AutoConnect
     | _CountdownExpired
     | _ReloadFullSubtitles
+    | _WebStreamReceived
+    | _WebStreamExpired
+    | _WebStreamRelayFailed
+    | _WebStreamRefreshTimeout
 )
 
 
@@ -486,6 +553,8 @@ class CoreDeps:
     web: Callable[[], WebListener] | None = None  # None: no web interface (core tests, CLI play)
     # None: no browser extension listener (core tests, CLI); the desktop app makes one (FT2.3)
     extension: Callable[[], extension_mod.ExtensionListener] | None = None
+    # None: default LoopbackRelay created lazily on first web stream play; tests pass a fake/local
+    relay: Callable[[], LoopbackRelay] | None = None
     durations: bool = False  # probe never-played playlist files for their duration (M7.23.4)
     thumbnails: bool = False  # make seek-preview sprites in ``thumbnails_dir()`` (M8.2)
     prefetch_subtitles: bool = False  # pre-extract embedded text subtitles while idle / next
@@ -495,12 +564,16 @@ class CoreDeps:
 
 @dataclass(frozen=True, slots=True)
 class _Media:
-    """The probed current item."""
+    """The probed current item (local file or relayed web stream)."""
 
     item: PlaylistItem
     info: MediaInfo
     external: tuple[ExternalSubtitle, ...]
     fingerprint: str | None = None  # None: not computable; per-file choices are not kept
+    relay_url: str | None = None  # non-None for web streams (loopback relay URL)
+    web_page_key: str | None = None  # opaque hash of the normalised page URL (resume key)
+    web_source: WebSourceSummary | None = None  # Now Playing SOURCE section
+    web_subtitles: tuple[CapturedSubtitle, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -517,6 +590,8 @@ class _Sprite:
 def _sprite_of(media: "_Media", plan: PlayPlan) -> _Sprite | None:
     """What to make a sprite from (spec 2.1); None: no real video, no fingerprint, or no known
     duration of at least a second."""
+    if media.relay_url is not None:
+        return None
     duration, index = media.info.duration, plan.video_index
     if media.fingerprint is None or index is None or not duration:
         return None
@@ -602,17 +677,21 @@ def _builder(
     profile: CapabilityProfile,
     encoder: VideoEncoder = LIBX264,
     quality: VideoQuality = VideoQuality.BALANCED,
+    *,
+    source: Path | str | None = None,
 ) -> Build:
     """The fragmented command builder for a plan that needs ffmpeg (served while it grows)."""
-    source = info.path
+    input_source: Path | str = info.path if source is None else source
     if plan.mode is PlayMode.AUDIO_TRANSCODE:
-        return lambda out: build_audio_transcode_command(ffmpeg, source, out, plan, fragmented=True)
+        return lambda out: build_audio_transcode_command(
+            ffmpeg, input_source, out, plan, fragmented=True
+        )
     codec = planned_audio_codec(info, plan)
     if plan.mode is PlayMode.VIDEO_TRANSCODE:
         level = target_level(profile)
         return lambda out: build_video_transcode_command(
             ffmpeg,
-            source,
+            input_source,
             out,
             plan,
             audio_source_codec=codec,
@@ -623,8 +702,35 @@ def _builder(
             subtitles=info.subtitles,
         )
     return lambda out: build_remux_command(
-        ffmpeg, source, out, plan, audio_source_codec=codec, fragmented=True
+        ffmpeg, input_source, out, plan, audio_source_codec=codec, fragmented=True
     )
+
+
+def _format_web_playing_title(stream: CapturedStream) -> str:
+    """Player-bar title for a web stream (design 4.4 W3, 9.2): ``{series} · S{s} E{e}``."""
+    meta = stream.metadata
+    base = meta.title or stream.domain
+    parts: list[str] = []
+    if meta.season is not None:
+        parts.append(f"S{meta.season}")
+    if meta.episode is not None:
+        parts.append(f"E{meta.episode}")
+    return f"{base} · {' '.join(parts)}" if parts else base
+
+
+def _extension_summary(state: extension_mod.ExtensionState | None) -> WebStreamExtension:
+    """Map the Qt-only ``ExtensionState`` to the secret-free snapshot summary (design 4.3)."""
+    if state is None:
+        return WebStreamExtension(ExtensionStatus.NOT_CONNECTED, None)
+    if not state.listening:
+        return WebStreamExtension(ExtensionStatus.UNAVAILABLE, state.browser)
+    if state.browser is None:
+        return WebStreamExtension(ExtensionStatus.NOT_CONNECTED, None)
+    if not state.online:
+        return WebStreamExtension(ExtensionStatus.DISCONNECTED, state.browser)
+    if not state.enabled:
+        return WebStreamExtension(ExtensionStatus.OFF, state.browser)
+    return WebStreamExtension(ExtensionStatus.CONNECTED, state.browser)
 
 
 def _stream_index(track_id: str, prefix: str, error: type[ChromecastPlaylistError]) -> int:
@@ -642,8 +748,12 @@ def _with_languages(media: "_Media", prefs: FileChoices) -> FileChoices:
     subtitle = None
     if head == "s" and tail.isdigit():
         subtitle = next((s.language for s in media.info.subtitles if s.index == int(tail)), None)
-    elif head == "x" and tail.isdigit() and int(tail) < len(media.external):
-        subtitle = media.external[int(tail)].language
+    elif head == "x" and tail.isdigit():
+        idx = int(tail)
+        if media.relay_url is not None and idx < len(media.web_subtitles):
+            subtitle = media.web_subtitles[idx].language
+        elif idx < len(media.external):
+            subtitle = media.external[idx].language
     return dataclasses.replace(prefs, audio_language=audio, subtitle_language=subtitle)
 
 
@@ -685,6 +795,7 @@ class CoreService:
         power: PowerAdapter | None = None,
         shutdown_countdown_s: int = SHUTDOWN_COUNTDOWN_S,
         shutdown_tick_s: float = SHUTDOWN_TICK_S,
+        web_refresh_timeout_s: float = WEB_REFRESH_TIMEOUT_S,
     ) -> None:
         """``settings_file``: load the settings (and PIN) from it now, save every change to it;
         None: ``settings`` (default: the defaults) in memory only. ``resume_on_play`` overrides
@@ -747,6 +858,24 @@ class CoreService:
         self._web = self._deps.web() if self._deps.web is not None else None
         self._web_at: tuple[str, int] | None = None  # where the web listener listens; None: off
         self._extension = self._deps.extension() if self._deps.extension is not None else None
+        self._extension_watcher: Callable[[extension_mod.ExtensionState], None] | None = None
+        self._relay: LoopbackRelay | None = None
+        self._relay_session: RelaySession | None = None
+        self._web_sub_paths: dict[tuple[str, int], Path] = {}
+        self._web_stream: CapturedStream | None = None  # latest sent stream (in memory only)
+        self._playing_web_stream: CapturedStream | None = None  # stream playing on the TV
+        self._current_source: PlaybackSource = PlaybackSource.QUEUE
+        self._web_phase: WebStreamPhase = WebStreamPhase.IDLE
+        self._web_resume: dict[str, WebResume] = {}  # page_key -> resume/watched mirror
+        self._web_seek_target: tuple[str, float] | None = None
+        self._web_refresh_timeout_s = web_refresh_timeout_s
+        self._web_refresh_used = False
+        self._web_refresh_at: float | None = None
+        self._web_refresh_resume = False
+        self._web_refresh_page_key: str | None = None
+        self._web_open_intent: tuple[bool, float | None] | None = None
+        self._web_refresh_token = 0
+        self._web_refresh_timer: asyncio.TimerHandle | None = None
         self._rng = random.Random()  # noqa: S311  # play order, not security
         self._playlists: dict[str, Playlist] = {}
         self._active: str | None = None  # the playlist the queue plays
@@ -889,8 +1018,28 @@ class CoreService:
     ) -> None:
         """Call ``callback(state)`` on the core thread after every extension state change (None:
         stop). One watcher (the desktop bridge); it must hand over to its own thread."""
-        if self._extension is not None:
-            self._extension.watcher = callback
+        self._extension_watcher = callback
+
+    def web_stream_poster(self) -> CapturedImage | None:
+        """The latest web stream's poster bytes (in-process Qt-only query, memory only)."""
+        stream = self._web_stream
+        return None if stream is None else stream.poster
+
+    def web_stream_favicon(self) -> CapturedImage | None:
+        """The latest web stream's site favicon bytes (in-process Qt-only query, memory only)."""
+        stream = self._web_stream
+        return None if stream is None else stream.favicon
+
+    def web_stream_page_url(self, episode_index: int | None = None) -> str | None:
+        """Page URL of the current web stream or one episode (Qt-only: never in snapshots)."""
+        stream = self._web_stream
+        if stream is None:
+            return None
+        if episode_index is None:
+            return stream.page_url
+        if 0 <= episode_index < len(stream.episodes):
+            return stream.episodes[episode_index].url
+        return None
 
     def answer_extension_pairing(self, allow: bool) -> bool:
         """The user's Allow / Don't allow for the waiting pairing request; False: not running."""
@@ -931,7 +1080,11 @@ class CoreService:
         other threads use :meth:`diagnostics_bundle`. ffprobe runs again on the current item so
         the bundle has its document even when its load failed."""
         snapshot, device = self._snapshot, self._device
-        item = self._queue[self._index] if self._index is not None else None
+        item = (
+            self._queue[self._index]
+            if self._current_source is PlaybackSource.QUEUE and self._index is not None
+            else None
+        )
         probe_part: Any = None
         version = None if self._tools is None else self._tools.version
         if item is not None:
@@ -1094,6 +1247,7 @@ class CoreService:
             ("power countdown", self._cancel_countdown),
             ("web interface", functools.partial(self._move_web, None)),
             ("extension listener", self._stop_extension),
+            ("web refresh", self._cancel_web_refresh_async),
             ("remember", self._remember_here),
             ("subtitle prefetch", self._cancel_subtitle_prefetch),
             ("preload", self._cancel_preload),
@@ -1105,6 +1259,7 @@ class CoreService:
             ("reconnect", self._cancel_reconnect),
             ("jobs", self._drop_output),
             ("subtitle jobs", self._close_subtitle_worker),
+            ("webstream relay", self._stop_relay),
             ("media server", self._close_server),
             ("device", lambda: _quietly(self._adapter.disconnect())),
             ("discovery", self._devices.stop),
@@ -1177,6 +1332,8 @@ class CoreService:
         listener = self._extension
         if listener is None:
             return
+        listener.watcher = self._on_extension_state
+        listener.on_stream = self._on_extension_stream
         pairing = None
         if self._store is not None:
             try:
@@ -1187,6 +1344,37 @@ class CoreService:
             await listener.start(pairing, self._save_pairing)
         except ChromecastPlaylistError as exc:
             log.warning("browser extension listener start failed: %s", exc.code)
+        self._emit_web_stream()
+
+    def _on_extension_state(self, state: extension_mod.ExtensionState) -> None:
+        """Forward extension state to both the snapshot's ``web_stream`` section and Qt."""
+        self._emit_web_stream()
+        if self._web_phase is WebStreamPhase.REFRESHING and (not state.online or not state.enabled):
+            self._commands.put_nowait(_WebStreamRefreshTimeout(self._web_refresh_token))
+        watcher = self._extension_watcher
+        if watcher is not None:
+            watcher(state)
+
+    def _on_extension_stream(self, stream: CapturedStream) -> None:
+        """Accept a captured stream on the actor loop and hand it to the command worker."""
+        self._commands.put_nowait(_WebStreamReceived(stream))
+
+    async def _ensure_relay(self) -> LoopbackRelay:
+        if self._relay is None:
+            self._relay = self._deps.relay() if self._deps.relay is not None else LoopbackRelay()
+        if not self._relay.running:
+            await self._relay.start()
+        return self._relay
+
+    async def _stop_relay(self) -> None:
+        relay, self._relay = self._relay, None
+        self._relay_session = None
+        self._web_sub_paths.clear()
+        if relay is not None:
+            await relay.stop()
+
+    async def _cancel_web_refresh_async(self) -> None:
+        self._cancel_web_refresh()
 
     async def _save_pairing(self, pairing: extension_mod.Pairing | None) -> None:
         if self._store is not None:
@@ -1250,6 +1438,33 @@ class CoreService:
                 self._seek_save = None
                 if self._seek_target is not None:
                     await self._remember(*self._seek_target)
+                elif self._web_seek_target is not None:
+                    key, target = self._web_seek_target
+                    dur = self._duration()
+                    await self._save_web_resume(
+                        key, target, dur, watched=self._resume_rule.near_end(target, dur)
+                    )
+            case _WebStreamReceived(stream=stream):
+                await self._handle_web_stream_received(stream)
+            case _WebStreamExpired(token=token):
+                if self._relay_session is not None and self._relay_session.token == token:
+                    await self._handle_web_stream_expired()
+            case _WebStreamRelayFailed(token=token, code=code):
+                if self._relay_session is not None and self._relay_session.token == token:
+                    await self._handle_web_stream_relay_failed(code)
+            case _WebStreamRefreshTimeout(token=token):
+                if (
+                    self._web_phase is WebStreamPhase.REFRESHING
+                    and token == self._web_refresh_token
+                ):
+                    self._cancel_web_refresh()
+                    self._web_phase = (
+                        WebStreamPhase.READY
+                        if self._web_stream is not None
+                        else WebStreamPhase.IDLE
+                    )
+                    self._emit_web_stream()
+                    self._error(WebStreamExpiredError.code)
             case _PeriodicSave():
                 if self._machine.state is PlayerState.PLAYING:
                     await self._remember_here(quiet=True)  # rows follow at pause, stop, seek
@@ -1279,16 +1494,35 @@ class CoreService:
                     await self._play_index(index, auto=True)
             case _Released(code=code):
                 self._pending_play = None
+                self._cancel_web_refresh()
+                self._web_open_intent = None
                 await self._remember_here()  # takeover, device lost: the kept position (M5.8.5)
                 await self._cancel_subtitle_prefetch()
                 await self._cancel_load()
                 await self._drop_output()
                 if self._subtitle_worker is not None:
                     await self._subtitle_worker.cancel_other(None)
+                if (
+                    self._current_source is PlaybackSource.WEB_STREAM
+                    or self._web_phase is WebStreamPhase.REFRESHING
+                ):
+                    self._web_phase = (
+                        WebStreamPhase.READY
+                        if self._web_stream is not None
+                        else WebStreamPhase.IDLE
+                    )
+                    self._emit_web_stream()
                 self._error(code)
             case Play():
                 await self._cancel_countdown()
                 await self._play()
+            case PlayWebStream(resume=use_resume):
+                await self._cancel_countdown()
+                await self._play_web_stream(resume=use_resume)
+            case ClearWebStream():
+                await self._clear_web_stream()
+            case CancelWebStreamWait():
+                await self._cancel_web_stream_wait()
             case UpdateSettings():
                 await self._update_settings(command)
             case PowerOffNow():
@@ -1301,8 +1535,9 @@ class CoreService:
                 await self._pause()
             case Stop():
                 here = self._here()
+                web_here = self._web_here()
                 await self._stop()
-                await self._remember_here(here)
+                await self._remember_here(here, web_here=web_here)
             case Seek(position=position):
                 self._seek_later(await self._seek(position))
             case Next():
@@ -1505,6 +1740,16 @@ class CoreService:
         elif state is PlayerState.PAUSED:
             await self._adapter.play()
         elif state not in _BUSY_STATES:
+            if self._current_source is PlaybackSource.WEB_STREAM:
+                if self._resume_at is not None:
+                    at = self._resume_at if self._resume_on_play else 0.0
+                    self._resume_at = None
+                    await self._play_web_stream(resume=False, start_at=at)
+                    return
+                if self._web_stream is not None:
+                    await self._play_web_stream(resume=self._resume_on_play)
+                    return
+                raise WebStreamNotReadyError("no web stream to play")
             if self._resume_at is not None and self._media is not None:
                 # back from a takeover or a lost device; resume_on_play off: from 0 (M5.6.4)
                 await self._reload_at(self._resume_at if self._resume_on_play else 0.0)
@@ -1522,12 +1767,19 @@ class CoreService:
 
     async def _stop(self) -> None:
         self._resume_at = self._pending_play = None
+        self._cancel_web_refresh()
+        self._web_open_intent = None
         await self._cancel_subtitle_prefetch()
         await self._cancel_load()
         await self._end_session()
         self._emit_media(clear=True)
         if self._subtitle_worker is not None:
             await self._subtitle_worker.cancel_other(None)
+        if self._current_source is PlaybackSource.WEB_STREAM:
+            self._web_phase = (
+                WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+            )
+            self._emit_web_stream()
 
     async def _end_session(self) -> None:
         """Idle the machine, STOP the device if a session is on, drop the output."""
@@ -1583,8 +1835,17 @@ class CoreService:
     def _seek_later(self, target: float) -> None:
         """Remember a seek target after ``SEEK_SAVE_DELAY_S``; a newer seek or any other memory
         write replaces it, so a burst of seeks costs one write."""
-        current = self._loaded_current()
         self._drop_seek_save()
+        if self._current_source is PlaybackSource.WEB_STREAM:
+            key = None if self._media is None else self._media.web_page_key
+            if key is None:
+                return
+            self._web_seek_target, self._seek_time = (key, target), time.monotonic()
+            self._seek_save = asyncio.get_running_loop().call_later(
+                SEEK_SAVE_DELAY_S, self._commands.put_nowait, _SeekSave()
+            )
+            return
+        current = self._loaded_current()
         if current is None:
             return
         self._seek_target, self._seek_time = (current, target), time.monotonic()
@@ -1595,6 +1856,7 @@ class CoreService:
     def _drop_seek_save(self) -> None:
         self._cancel_seek_save()
         self._seek_target = None
+        self._web_seek_target = None
 
     def _cancel_seek_save(self) -> None:
         if self._seek_save is not None:
@@ -1605,13 +1867,20 @@ class CoreService:
         """``position`` (from the device) is at the seek target, or past it by no more than the
         time since the seek: the device has done the seek. An older report (before or after the
         target) is not (M5.4.5)."""
-        if self._seek_target is None:
+        target = (
+            self._web_seek_target
+            if self._current_source is PlaybackSource.WEB_STREAM
+            else self._seek_target
+        )
+        if target is None:
             return False
-        ahead = position - self._seek_target[1]
+        ahead = position - target[1]
         elapsed = time.monotonic() - self._seek_time
         return -SEEK_REACHED_SLACK_S <= ahead <= elapsed + SEEK_REACHED_SLACK_S
 
     async def _step(self, delta: int) -> None:
+        if self._current_source is PlaybackSource.WEB_STREAM:
+            return  # FT2.7 wires Next/Previous to web episodes; never touches the local queue
         if not self._queue:
             raise NothingLoadedError("the queue is empty")
         target = self._step_target(delta)
@@ -1629,6 +1898,9 @@ class CoreService:
     async def _update_preload(self) -> None:
         """While an item is loaded, probe the item the auto-advance would play next; a preload
         of any other item is cancelled (a jump or a queue change)."""
+        if self._current_source is PlaybackSource.WEB_STREAM:
+            await self._cancel_preload()
+            return
         loaded = self._loaded_current() is not None and self._machine.has_load
         target = self._step_target(+1, auto=True) if loaded else None
         wanted = None if target is None or target == self._index else self._queue[target]
@@ -1856,10 +2128,27 @@ class CoreService:
 
     def _loaded_current(self) -> str | None:
         """The current item's id when it is the probed media (not one still being prepared)."""
+        if self._current_source is PlaybackSource.WEB_STREAM:
+            return None
         media, index = self._media, self._index
         if media is None or index is None or self._queue[index].item_id != media.item.item_id:
             return None
         return media.item.item_id
+
+    def _web_here(self) -> tuple[str, float] | None:
+        """The active web stream's ``(page_key, position)`` while loaded (or after a release)."""
+        if self._current_source is not PlaybackSource.WEB_STREAM or self._media is None:
+            return None
+        key = self._media.web_page_key
+        if key is None:
+            return None
+        if self._resume_at is not None:
+            return key, self._resume_at
+        if self._web_seek_target is not None and self._web_seek_target[0] == key:
+            return self._web_seek_target
+        if not self._machine.has_load:
+            return None
+        return key, self._position_now()
 
     def _here(self) -> tuple[str, float] | None:
         """The current item and its position while it is loaded (or kept after a release)."""
@@ -1875,10 +2164,25 @@ class CoreService:
         return current, self._position_now()
 
     async def _remember_here(
-        self, here: tuple[str, float] | None = None, *, quiet: bool = False
+        self,
+        here: tuple[str, float] | None = None,
+        *,
+        quiet: bool = False,
+        web_here: tuple[str, float] | None = None,
     ) -> None:
         """Stop, pause, exit, switch: the current item's position goes into the memory.
         ``quiet``: the rows are not sent (the periodic save)."""
+        web = web_here if web_here is not None else (None if here is not None else self._web_here())
+        if web is not None:
+            key, pos = web
+            if self._web_seek_target == web:
+                self._cancel_seek_save()
+            else:
+                self._drop_seek_save()
+            dur = self._duration()
+            watched = self._resume_rule.near_end(pos, dur)
+            await self._save_web_resume(key, pos, dur, watched=watched, quiet=quiet)
+            return
         here = here or self._here()
         if here is None:
             self._drop_seek_save()
@@ -2145,8 +2449,9 @@ class CoreService:
         if device_uuid is not None and device is None:
             raise DeviceNotFoundError("no device with this uuid is known")
         here = self._here()
+        web_here = self._web_here()
         await self._release_device()
-        await self._remember_here(here)
+        await self._remember_here(here, web_here=web_here)
         if device is None:
             return
         server = self._deps.server(device)
@@ -2172,6 +2477,8 @@ class CoreService:
         await self._cancel_reconnect()
         self._resume_at, self._receiver_ours, self._stop_owed = None, False, False
         self._playing_clock = self._pending_play = None
+        self._cancel_web_refresh()
+        self._web_open_intent = None
         if self._device is not None:
             if self._machine.state in _SESSION_STATES:
                 await _quietly(self._adapter.stop())
@@ -2186,6 +2493,14 @@ class CoreService:
         self._emit_media(clear=True)
         if self._subtitle_worker is not None:
             await self._subtitle_worker.cancel_other(None)
+        if (
+            self._current_source is PlaybackSource.WEB_STREAM
+            or self._web_phase is WebStreamPhase.REFRESHING
+        ):
+            phase = WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+            if phase is not self._web_phase:
+                self._web_phase = phase
+                self._emit_web_stream()
 
     def _go_offline(self) -> None:
         """Our own disconnect: the machine ends the load; no reconnect."""
@@ -2368,7 +2683,7 @@ class CoreService:
                     functools.partial(
                         resume.save_choices,
                         fingerprint=media.fingerprint,
-                        path=media.item.path,
+                        path=None if media.relay_url is not None else media.item.path,
                         duration=media.info.duration,
                         choices=prefs,
                     )
@@ -2378,9 +2693,12 @@ class CoreService:
                 self._error(exc.code)
                 return
         self._file_choices[media.fingerprint] = prefs
-        self._set_note(
-            media, audio_language=prefs.audio_language, subtitle_language=prefs.subtitle_language
-        )
+        if media.relay_url is None:
+            self._set_note(
+                media,
+                audio_language=prefs.audio_language,
+                subtitle_language=prefs.subtitle_language,
+            )
         if self._media is media:  # a new item may have been prepared during the write
             self._prefs = prefs
 
@@ -2441,6 +2759,17 @@ class CoreService:
         self._require_online()
         if not auto:
             self._skips = 0
+        if self._current_source is PlaybackSource.WEB_STREAM:
+            web_here = self._web_here()
+            await self._remember_here(web_here=web_here)
+            self._cancel_web_refresh()
+            self._web_open_intent = None
+            self._current_source = PlaybackSource.QUEUE
+            self._playing_web_stream = None
+            self._web_phase = (
+                WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+            )
+            self._emit_web_stream()
         self._pending_play = None  # a press after this, while still LOADING, is for this item
         self._index = index
         self._emit_queue()
@@ -2572,7 +2901,7 @@ class CoreService:
     async def _record_plan(self, media: _Media, plan: PlayPlan) -> None:
         """The plan's mode goes to the file's rows (M6.9) and the store; a failed write is only
         logged (the mode is a hint, playback goes on)."""
-        if media.fingerprint is None:
+        if media.relay_url is not None or media.fingerprint is None:
             return
         if self._store is not None:
             try:
@@ -2662,7 +2991,7 @@ class CoreService:
         if media is None or plan is None or device is None or server is None:
             raise NotConnectedError("no device or nothing to play")
         tools = await self._get_tools()
-        await self._drop_output()
+        await self._drop_output(keep_relay=media.relay_url is not None)
         await self._cancel_subtitle_prefetch()
         if self._subtitle_worker is not None:
             keep = (
@@ -2693,9 +3022,32 @@ class CoreService:
 
                 def build(encoder: VideoEncoder) -> Build:
                     return _builder(
-                        tools.ffmpeg, media.info, plan, device.profile, encoder, quality
+                        tools.ffmpeg,
+                        media.info,
+                        plan,
+                        device.profile,
+                        encoder,
+                        quality,
+                        source=media.relay_url,
                     )
 
+                def on_stream_failure(_exc: Exception) -> None:
+                    session = self._relay_session
+                    if media.relay_url is not None and session is not None:
+                        if session.expired:
+                            self._commands.put_nowait(_WebStreamExpired(session.token))
+                            return
+                        if session.last_error is not None:
+                            self._commands.put_nowait(
+                                _WebStreamRelayFailed(session.token, session.last_error)
+                            )
+                            return
+                    if choice is not None and choice.hardware:
+                        self._commands.put_nowait(_EncoderFailed(stream))
+
+                has_failure_handler = media.relay_url is not None or (
+                    choice is not None and choice.hardware
+                )
                 stream = RestartingStream(
                     self._adapter,
                     server,
@@ -2707,17 +3059,19 @@ class CoreService:
                     prepare=lambda r: self._prepare(
                         dataclasses.replace(r, autoplay=autoplay), at, stream
                     ),
-                    on_failure=(
-                        (lambda _: self._commands.put_nowait(_EncoderFailed(stream)))
-                        if choice is not None and choice.hardware
-                        else None
-                    ),
+                    on_failure=on_stream_failure if has_failure_handler else None,
                 )
                 self._output = _Output(duration, stream=stream)
                 try:
                     await stream.start(at)
                 except TranscodeError as exc:
                     hardware = choice is not None and choice.hardware
+                    if (
+                        media.relay_url is not None
+                        and self._relay_session is not None
+                        and (self._relay_session.expired or self._relay_session.last_error)
+                    ):
+                        raise
                     if not (hardware and _hardware_may_cause(exc) and self._encoder_fallback()):
                         raise
                     await stream.reload(plan, build(LIBX264), at)
@@ -2726,11 +3080,25 @@ class CoreService:
             await asyncio.shield(self._clear_head_window())
             raise
         except Exception:
+            session = self._relay_session
             self._machine.cancel()
             self._sync_state()
             await self._drop_output()
             if self._subtitle_worker is not None:
                 await self._subtitle_worker.cancel_other(None)
+            if media.relay_url is not None and session is not None:
+                if session.expired:
+                    await self._handle_web_stream_expired(resume_at=at)
+                    return
+                if session.last_error is not None:
+                    self._web_phase = (
+                        WebStreamPhase.READY
+                        if self._web_stream is not None
+                        else WebStreamPhase.IDLE
+                    )
+                    self._emit_web_stream()
+                    self._error(session.last_error)
+                    return
             raise
 
     def _active_embedded_stream(self, embedded: Sequence[SubtitleStream]) -> SubtitleStream | None:
@@ -3086,23 +3454,30 @@ class CoreService:
             line_percent=line_percent,
         )
 
-    async def _drop_output(self) -> None:
+    async def _drop_output(self, *, keep_relay: bool = False) -> None:
         head, self._head_window = self._head_window, None
         output, self._output = self._output, None
         self._output_generation = None
         try:
             if head is not None:
                 await _cancel_head_tasks(head)
-            if output is None:
-                return
-            shown = self._snapshot.progress
-            if shown.buffered_end is not None:  # nothing is written for the device any more
-                self._emit(PositionChanged(Progress(shown.position, shown.duration)))
-            if output.stream is not None:
-                await output.stream.stop()
-            elif output.url is not None and self._server is not None:
-                self._server.revoke(output.url)
+            if output is not None:
+                shown = self._snapshot.progress
+                if shown.buffered_end is not None:  # nothing is written for the device any more
+                    self._emit(PositionChanged(Progress(shown.position, shown.duration)))
+                if output.stream is not None:
+                    await output.stream.stop()
+                elif output.url is not None and self._server is not None:
+                    self._server.revoke(output.url)
         finally:
+            if not keep_relay:
+                session, self._relay_session = self._relay_session, None
+                if session is not None and self._relay is not None:
+                    self._relay.revoke(session.token)
+                stale = list(self._web_sub_paths.values())
+                self._web_sub_paths.clear()
+                if stale:
+                    await asyncio.shield(asyncio.to_thread(_unlink_paths, stale))
             if head is not None:
                 await asyncio.shield(asyncio.to_thread(shutil.rmtree, head.temp_dir, True))
 
@@ -3110,6 +3485,31 @@ class CoreService:
         """The device ended our current load (end of media, error, stop from the TV)."""
         if ended.generation != self._output_generation or self._loading():
             return  # an older load, or one a newer load is replacing
+        if self._current_source is PlaybackSource.WEB_STREAM:
+            session = self._relay_session
+            playing = self._playing_web_stream
+            if ended.reason is EndReason.ERROR:
+                if session is not None and session.expired:
+                    await self._handle_web_stream_expired()
+                    return
+                code = (
+                    session.last_error
+                    if session is not None and session.last_error is not None
+                    else CastPlaybackError.code
+                )
+                self._error(code)
+            elif ended.reason is EndReason.FINISHED and playing is not None:
+                key = self._page_key_for(playing)
+                await self._save_web_resume(key, 0.0, self._duration(), watched=True)
+            await self._drop_output()
+            if self._web_phase is not WebStreamPhase.REFRESHING:
+                self._web_phase = (
+                    WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+                )
+                self._emit_web_stream()
+            if ended.reason is EndReason.FINISHED and self._snapshot.power.shutdown_after_current:
+                await self._start_shutdown_countdown()
+            return
         if ended.reason is EndReason.ERROR:
             self._error(CastPlaybackError.code)
         current = self._loaded_current()
@@ -3376,6 +3776,7 @@ class CoreService:
         position = output.to_media(status.current_time)
         if self._seek_reached(position):
             self._seek_target = None  # from now on the device's position is the real one
+            self._web_seek_target = None
         self._emit(PositionChanged(self._progress(position)))
         self._maybe_switch_head_to_full(position)
 
@@ -3496,7 +3897,13 @@ class CoreService:
             log.exception("an event subscriber failed")
 
     def _error(self, code: str, *, skipped: bool = False, detail: str | None = None) -> None:
-        item = None if self._index is None else self._queue[self._index].item_id
+        item = (
+            None
+            if self._index is None
+            or self._current_source is PlaybackSource.WEB_STREAM
+            or code.startswith("webstream_")
+            else self._queue[self._index].item_id
+        )
         if code in FFMPEG_CODES:
             self._tools = None  # look again on the next use: ffmpeg may be fixed by then (M6.11)
         self._emit(ErrorOccurred(code, item, skipped, detail))
@@ -3506,6 +3913,27 @@ class CoreService:
             self._emit(StateChanged(self._machine.state))
             if self._machine.state is PlayerState.PLAYING:
                 self._start_sprite()
+                if self._current_source is PlaybackSource.WEB_STREAM:
+                    self._web_refresh_used = False
+        if (
+            self._current_source is PlaybackSource.WEB_STREAM
+            and self._web_phase is not WebStreamPhase.REFRESHING
+        ):
+            if self._playing_web_stream is not self._web_stream:
+                phase = (
+                    WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+                )
+            elif self._machine.state is PlayerState.LOADING:
+                phase = WebStreamPhase.LOADING
+            elif self._machine.state in _SESSION_STATES:
+                phase = WebStreamPhase.PLAYING
+            else:
+                phase = (
+                    WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+                )
+            if phase is not self._web_phase:
+                self._web_phase = phase
+                self._emit_web_stream()
 
     # -- seek-preview sprites (M8.2) ---------------------------------------------------
 
@@ -3799,10 +4227,23 @@ class CoreService:
         if media is None:
             return
         info = media.info
+        web_tracks = tuple(
+            Track(
+                id=f"x:{len(media.external) + n}",
+                kind=TrackKind.SUBTITLE,
+                codec=sub.format,
+                language=sub.language,
+                title=sub.label,
+                default=sub.default,
+                external=True,
+            )
+            for n, sub in enumerate(media.web_subtitles)
+        )
         available = (
             *(Track.from_audio(a) for a in info.audio),
             *(Track.from_subtitle(s) for s in info.subtitles),
             *(Track.from_external(x, n) for n, x in enumerate(media.external)),
+            *web_tracks,
         )
         audio = None if self._plan is None else self._plan.audio_index
         self._emit(
@@ -3819,9 +4260,646 @@ class CoreService:
     def _media_summary(self) -> MediaSummary | None:
         if self._media is None or self._plan is None:
             return None
-        return MediaSummary.from_media(self._media.info, self._plan, self._snapshot.tracks)
+        return MediaSummary.from_media(
+            self._media.info, self._plan, self._snapshot.tracks, source=self._media.web_source
+        )
 
     def _emit_media(self, *, clear: bool = False) -> None:
         summary = None if clear else self._media_summary()
         if summary != self._snapshot.media:
             self._emit(MediaChanged(summary))
+
+    # -- web stream playback (FT2.6) ---------------------------------------------------
+
+    def _page_key_for(self, stream: CapturedStream) -> str:
+        urls = [stream.page_url, *(ep.url for ep in stream.episodes if ep.url)]
+        ignore = constant_query_params(urls)
+        return page_key(stream.page_url, ignore_params=ignore)
+
+    def _episode_keys(self, stream: CapturedStream) -> list[str | None]:
+        urls = [stream.page_url, *(ep.url for ep in stream.episodes if ep.url)]
+        ignore = constant_query_params(urls)
+        return [
+            page_key(ep.url, ignore_params=ignore) if ep.url else None for ep in stream.episodes
+        ]
+
+    async def _load_web_resumes(self, keys: Iterable[str]) -> None:
+        if self._store is None:
+            return
+        missing = [k for k in dict.fromkeys(keys) if k and k not in self._web_resume]
+        if not missing:
+            return
+        try:
+            loaded = await self._store.run(
+                functools.partial(resume.load_web_resume, page_keys=missing)
+            )
+        except StoreError as exc:
+            log.warning("reading web stream resume failed: %s", exc.code)
+            return
+        self._web_resume.update(loaded)
+
+    async def _save_web_resume(
+        self,
+        key: str,
+        position: float,
+        duration: float | None,
+        *,
+        watched: bool = False,
+        quiet: bool = False,
+    ) -> None:
+        if self._web_seek_target == (key, position):
+            self._cancel_seek_save()
+        else:
+            self._drop_seek_save()
+        pos = _seconds(position)
+        prev = self._web_resume.get(key)
+        new_watched = watched or (prev.watched if prev is not None else False)
+        new_dur = (
+            duration if duration is not None else (prev.duration if prev is not None else None)
+        )
+        if prev is not None and (prev.position, prev.duration, prev.watched) == (
+            pos,
+            new_dur,
+            new_watched,
+        ):
+            return
+        if self._store is not None:
+            try:
+                await self._store.run(
+                    functools.partial(
+                        resume.save_web_resume,
+                        page_key=key,
+                        position=pos,
+                        duration=new_dur,
+                        watched=new_watched,
+                    )
+                )
+            except StoreError as exc:
+                log.warning("saving web stream resume failed: %s", exc.code)
+                self._error(exc.code)
+                return
+        self._web_resume[key] = WebResume(position=pos, duration=new_dur, watched=new_watched)
+        if not quiet:
+            self._emit_web_stream()
+
+    def _can_autostart_device(self) -> bool:
+        if self._device is not None:
+            return self._connected
+        if self._last_device is not None and self._devices.get(self._last_device) is not None:
+            return True
+        return len(self._devices.devices) == 1
+
+    async def _handle_web_stream_received(self, stream: CapturedStream) -> None:
+        prev = self._web_stream
+        if (
+            prev is not None
+            and prev.domain.lower() == stream.domain.lower()
+            and prev.metadata.title.strip().lower() == stream.metadata.title.strip().lower()
+        ):
+            stream = dataclasses.replace(
+                stream,
+                poster=stream.poster or prev.poster,
+                favicon=stream.favicon or prev.favicon,
+            )
+        key = self._page_key_for(stream)
+        ep_keys = [k for k in self._episode_keys(stream) if k is not None]
+        await self._load_web_resumes([key, *ep_keys])
+
+        if self._web_phase is WebStreamPhase.REFRESHING:
+            same_page = self._web_refresh_page_key == key
+            resume_at = self._web_refresh_at
+            use_resume = self._web_refresh_resume
+            self._cancel_web_refresh()
+            if same_page:
+                self._web_stream = stream
+                log.info(
+                    "web stream refreshed; resuming at %s",
+                    f"{resume_at:.1f} s"
+                    if resume_at is not None
+                    else ("saved position" if use_resume else "0.0 s"),
+                )
+                try:
+                    await self._play_web_stream(
+                        resume=use_resume, start_at=resume_at, keep_refresh_used=True
+                    )
+                except BaseException:
+                    self._web_phase = WebStreamPhase.READY
+                    self._emit_web_stream()
+                    raise
+                return
+
+        busy = (
+            self._machine.state in _SESSION_STATES
+            or self._machine.state is PlayerState.LOADING
+            or self._loading()
+        )
+        if (
+            busy
+            and self._current_source is PlaybackSource.WEB_STREAM
+            and self._playing_web_stream is not None
+            and self._page_key_for(self._playing_web_stream) == key
+        ):
+            self._web_stream = stream
+            self._playing_web_stream = stream
+            self._web_phase = (
+                WebStreamPhase.LOADING
+                if self._machine.state is PlayerState.LOADING or self._loading()
+                else WebStreamPhase.PLAYING
+            )
+            self._emit_web_stream()
+            return
+
+        self._web_stream = stream
+        if (
+            not busy
+            and self._snapshot.settings.web_stream_autostart
+            and self._can_autostart_device()
+        ):
+            try:
+                await self._play_web_stream(resume=True)
+            except BaseException:
+                self._web_phase = WebStreamPhase.READY
+                self._emit_web_stream()
+                raise
+            return
+        self._web_phase = WebStreamPhase.READY
+        self._emit_web_stream()
+
+    async def _play_web_stream(
+        self,
+        *,
+        resume: bool = True,
+        start_at: float | None = None,
+        keep_refresh_used: bool = False,
+    ) -> None:
+        stream = self._web_stream
+        if stream is None:
+            raise WebStreamNotReadyError("no web stream is ready to play")
+        self._require_online()
+        here = self._here()
+        web_here = self._web_here()
+        await self._remember_here(here, web_here=web_here)
+        if self._device is None:
+            await self._connect_for_play()
+        self._cancel_web_refresh()
+        if not keep_refresh_used:
+            self._web_refresh_used = False
+        self._pending_play = None
+        self._current_source = PlaybackSource.WEB_STREAM
+        self._playing_web_stream = stream
+        self._web_open_intent = (resume, start_at)
+        self._web_phase = WebStreamPhase.LOADING
+        self._emit_web_stream()
+        await self._start_load(
+            lambda: self._open_web_stream(stream, use_resume=resume, start_at=start_at)
+        )
+
+    async def _open_web_stream(
+        self,
+        stream: CapturedStream,
+        *,
+        use_resume: bool = True,
+        start_at: float | None = None,
+    ) -> None:
+        device = self._require_device()
+        tools = await self._get_tools()
+        settings = self._snapshot.settings
+        await self._drop_output()
+        relay = await self._ensure_relay()
+        session = relay.register(
+            stream,
+            profile=device.profile,
+            audio_languages=settings.audio_languages,
+            audio_name=stream.metadata.audio_label,
+            on_expired=self._on_relay_expired,
+        )
+        self._relay_session = session
+        try:
+            info = await probe_relay(session.media_url, ffprobe=tools.ffprobe)
+            real_video = [v for v in info.video if v.codec.lower() not in STILL_IMAGE_CODECS]
+            if not real_video and any(variant_lists_video(v) for v in stream.variants):
+                raise WebStreamNoVideoError("no video stream found in the captured web stream")
+            if (
+                info.duration is None
+                and stream.metadata.duration_s is not None
+                and stream.metadata.duration_s > 0
+            ):
+                info = dataclasses.replace(info, duration=stream.metadata.duration_s)
+            key = self._page_key_for(stream)
+            fp = web_stream_fingerprint(key)
+            item = PlaylistItem(
+                item_id=f"web:{key}",
+                path=Path("webstream"),
+                title=_format_web_playing_title(stream),
+                duration=info.duration,
+                fingerprint=fp,
+            )
+            ext_browser = self._extension.state.browser if self._extension is not None else None
+            web_source = WebSourceSummary(
+                domain=stream.domain,
+                server_label=stream.server_label,
+                browser=ext_browser,
+            )
+            media = _Media(
+                item=item,
+                info=info,
+                external=(),
+                fingerprint=fp,
+                relay_url=session.media_url,
+                web_page_key=key,
+                web_source=web_source,
+                web_subtitles=stream.subtitles,
+            )
+            synth_external = tuple(
+                ExternalSubtitle(
+                    path=Path(f"web-{n}.{sub.format}"),
+                    language=sub.language,
+                    forced=False,
+                    hearing_impaired=False,
+                    default=sub.default,
+                    manual=False,
+                )
+                for n, sub in enumerate(stream.subtitles)
+            )
+            selection = select_tracks(
+                info,
+                synth_external,
+                audio_languages=settings.audio_languages,
+                subtitle_languages=settings.subtitle_languages,
+            )
+            prefs = await self._load_prefs(fp)
+            texts = tuple(
+                _Text(
+                    f"x:{n}",
+                    DEFAULT_SUBTITLE_TRACK_ID + n,
+                    sub.language,
+                    sub.label,
+                    functools.partial(
+                        self._get_web_subtitle,
+                        session.token,
+                        fp,
+                        n,
+                        sub,
+                        session.subtitle_urls[n],
+                    ),
+                )
+                for n, sub in enumerate(stream.subtitles)
+            )
+            subtitle = selection.subtitle if settings.subtitles_enabled else None
+            subtitle_id = (
+                f"x:{synth_external.index(subtitle)}"
+                if isinstance(subtitle, ExternalSubtitle)
+                else None
+            )
+            audio = prefs.audio_index
+            if not any(a.index == audio for a in info.audio):
+                audio = selection.audio_index
+            wanted = prefs.subtitle_id
+            if wanted == resume.SUBTITLE_OFF:
+                subtitle_id = None
+            elif wanted in {t.track_id for t in texts}:
+                subtitle_id = wanted
+            choices = PlanChoices(audio_index=audio, burn_subtitle_index=None, allow_direct=False)
+            plan = decision.plan(info, device.profile, choices)
+        except Exception as exc:
+            self._media, self._plan, self._texts = None, None, ()
+            self._embedded_batch = None
+            self._choices, self._subtitle_id, self._delay_ms = PlanChoices(), None, 0
+            self._emit(PlanChanged(None))
+            self._emit(TracksChanged(TrackState()))
+            self._emit_media(clear=True)
+            await self._set_thumbnails(None)
+            await self._drop_output()
+            await _quietly(self._end_session())
+            if session.expired:
+                await self._handle_web_stream_expired(resume_at=start_at)
+                return
+            self._web_open_intent = None
+            self._web_phase = (
+                WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+            )
+            self._emit_web_stream()
+            if session.last_error is not None and not isinstance(
+                exc, (WebStreamNoVideoError, WebStreamProtectedError)
+            ):
+                self._error(session.last_error)
+                return
+            raise
+
+        self._media, self._choices, self._plan, self._texts = media, choices, plan, texts
+        self._prefs, self._watched_marked = prefs, False
+        self._embedded_batch = None
+        self._delay_ms = prefs.delay_ms
+        self._subtitle_id = subtitle_id
+        self._emit(PlanChanged(PlanInfo.of(plan)))
+        self._emit_tracks()
+        self._emit_media()
+        await self._set_thumbnails(media, plan)
+        self._emit_web_stream()
+
+        if start_at is not None:
+            at = start_at
+        elif use_resume:
+            stored = self._web_resume.get(key)
+            at = self._resume_rule.start_at(stored.position, info.duration) if stored else 0.0
+        else:
+            at = 0.0
+        await self._play_at(at)
+        self._web_open_intent = None
+
+    async def _get_web_subtitle(
+        self,
+        token: str,
+        fingerprint: str,
+        index: int,
+        sub: CapturedSubtitle,
+        relay_url: str,
+    ) -> Path:
+        cached = self._web_sub_paths.get((token, index))
+        if cached is not None and cached.is_file():
+            return cached
+        data = await _fetch_relay_bytes(relay_url, subtitles_mod.MAX_BYTES)
+        track_key = f"web:{token}:{index}:{sub.format}"
+        if sub.format == "vtt" and b"WEBVTT" in data[:32]:
+            path = await asyncio.to_thread(self._cache.store_bytes, fingerprint, track_key, data)
+        else:
+            text = await asyncio.to_thread(decode_subtitle_bytes, data, sub.language)
+            vtt = await asyncio.to_thread(to_webvtt, text)
+            path = await asyncio.to_thread(self._cache.store, fingerprint, track_key, vtt)
+        self._web_sub_paths[(token, index)] = path
+        return path
+
+    def _on_relay_expired(self, token: str, _status: int) -> None:
+        self._commands.put_nowait(_WebStreamExpired(token))
+
+    async def _handle_web_stream_expired(self, *, resume_at: float | None = None) -> None:
+        if self._web_phase is WebStreamPhase.REFRESHING:
+            return
+        stream = self._playing_web_stream or self._web_stream
+        opening, self._web_open_intent = self._web_open_intent, None
+        if opening is not None:
+            # Expired before this web stream loaded: keep stored SQLite resume untouched and
+            # preserve the original resume/start_at intent across refresh.
+            refresh_use_resume, refresh_at = opening
+        else:
+            if resume_at is not None:
+                pos = resume_at
+            elif (here := self._web_here()) is not None:
+                pos = here[1]
+            elif (
+                stream is not None
+                and self._media is not None
+                and self._media.web_page_key == self._page_key_for(stream)
+            ):
+                pos = self._position_now()
+            else:
+                pos = 0.0
+            refresh_use_resume, refresh_at = False, pos
+            if stream is not None:
+                key = self._page_key_for(stream)
+                await self._save_web_resume(key, pos, self._duration())
+        if self._load_task is not None and self._load_task is not asyncio.current_task():
+            await self._cancel_load()
+        self._machine.cancel()
+        await self._drop_output()
+        ext = self._extension
+        can_refresh = (
+            not self._web_refresh_used
+            and stream is not None
+            and ext is not None
+            and ext.state.online
+            and ext.state.enabled
+        )
+        if can_refresh and stream is not None and ext is not None:
+            sent = await ext.send_command(
+                {
+                    "type": "load_episode",
+                    "url": stream.page_url,
+                    "tab_id": stream.tab_id,
+                    "refresh": True,
+                }
+            )
+            if sent:
+                self._web_refresh_used = True
+                self._web_refresh_at = refresh_at
+                self._web_refresh_resume = refresh_use_resume
+                self._web_refresh_page_key = self._page_key_for(stream)
+                self._web_refresh_token += 1
+                token = self._web_refresh_token
+                self._web_phase = WebStreamPhase.REFRESHING
+                self._web_refresh_timer = asyncio.get_running_loop().call_later(
+                    self._web_refresh_timeout_s,
+                    self._commands.put_nowait,
+                    _WebStreamRefreshTimeout(token),
+                )
+                self._emit_web_stream()
+                self._sync_state()
+                log.info("web stream expired; requested refresh from browser extension")
+                return
+        self._web_phase = (
+            WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+        )
+        self._emit_web_stream()
+        self._sync_state()
+        self._error(WebStreamExpiredError.code)
+
+    async def _handle_web_stream_relay_failed(self, code: str) -> None:
+        self._web_open_intent = None
+        if self._load_task is not None and self._load_task is not asyncio.current_task():
+            await self._cancel_load()
+        self._machine.cancel()
+        await self._drop_output()
+        self._web_phase = (
+            WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+        )
+        self._emit_web_stream()
+        self._sync_state()
+        self._error(code)
+
+    def _cancel_web_refresh(self) -> None:
+        self._web_refresh_token += 1
+        self._web_refresh_at = None
+        self._web_refresh_resume = False
+        self._web_refresh_page_key = None
+        timer, self._web_refresh_timer = self._web_refresh_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    async def _cancel_web_stream_wait(self) -> None:
+        self._cancel_web_refresh()
+        if self._web_phase in (
+            WebStreamPhase.REFRESHING,
+            WebStreamPhase.SWITCHING,
+            WebStreamPhase.NEEDS_CLICK,
+            WebStreamPhase.NEEDS_BROWSER,
+            WebStreamPhase.NEEDS_TAB,
+            WebStreamPhase.NEEDS_PICK,
+        ):
+            self._web_phase = (
+                WebStreamPhase.READY if self._web_stream is not None else WebStreamPhase.IDLE
+            )
+            self._emit_web_stream()
+
+    async def _clear_web_stream(self) -> None:
+        self._cancel_web_refresh()
+        self._web_open_intent = None
+        if self._current_source is PlaybackSource.WEB_STREAM:
+            web_here = self._web_here()
+            await self._stop()
+            await self._remember_here(web_here=web_here)
+            self._current_source = PlaybackSource.QUEUE
+            self._playing_web_stream = None
+        self._web_stream = None
+        self._web_phase = WebStreamPhase.IDLE
+        self._emit_web_stream()
+
+    def _web_stream_state(self) -> WebStreamState:
+        ext = _extension_summary(None if self._extension is None else self._extension.state)
+        stream = self._web_stream
+        if stream is None:
+            return WebStreamState(
+                extension=ext,
+                stream=None,
+                episodes=(),
+                phase=WebStreamPhase.IDLE,
+                current_source=self._current_source,
+                playing_title=None,
+            )
+        key = self._page_key_for(stream)
+        stored = self._web_resume.get(key)
+        duration = stream.metadata.duration_s
+        if (
+            self._playing_web_stream is stream
+            and self._media is not None
+            and self._media.info.duration is not None
+        ):
+            duration = self._media.info.duration
+        elif duration is None and stored is not None:
+            duration = stored.duration
+        resume_pos = (
+            self._resume_rule.start_at(stored.position, duration) or None
+            if stored is not None
+            else None
+        )
+        height: int | None = None
+        if (
+            self._playing_web_stream is stream
+            and self._media is not None
+            and self._media.info.video
+        ):
+            height = self._media.info.video[0].height
+        elif self._relay_session is not None and self._relay_session.picked_variant is not None:
+            height = self._relay_session.picked_variant.height
+        if height is None:
+            heights = [v.height for v in stream.variants if v.height is not None]
+            if heights:
+                height = max(heights)
+        sub_langs = tuple(
+            dict.fromkeys(
+                sub.language or sub.label for sub in stream.subtitles if sub.language or sub.label
+            )
+        )
+        summary = WebStreamSummary(
+            domain=stream.domain,
+            title=stream.metadata.title,
+            season=stream.metadata.season,
+            episode=stream.metadata.episode,
+            episode_title=stream.metadata.episode_title,
+            audio_label=stream.metadata.audio_label,
+            server_label=stream.server_label,
+            height=height,
+            subtitle_languages=sub_langs,
+            subtitle_count=len(stream.subtitles),
+            sent_at=stream.received_at.timestamp(),
+            page_key=key,
+            duration=duration,
+            resume_position=resume_pos,
+            watched=stored.watched if stored is not None else False,
+            has_poster=stream.poster is not None,
+            has_favicon=stream.favicon is not None,
+        )
+        ep_keys = self._episode_keys(stream)
+        episodes: list[WebStreamEpisode] = []
+        current_idx: int | None = None
+        for idx, (ep, ep_key) in enumerate(zip(stream.episodes, ep_keys, strict=True)):
+            is_current = ep.current or (ep_key is not None and ep_key == key)
+            if is_current and current_idx is None:
+                current_idx = idx
+            ep_res = self._web_resume.get(ep_key) if ep_key is not None else None
+            ep_watched = ep_res.watched if ep_res is not None else False
+            ep_frac: float | None = None
+            ep_rem: float | None = None
+            if (
+                ep_res is not None
+                and not ep_watched
+                and ep_res.duration is not None
+                and ep_res.duration > 0
+                and self._resume_rule.start_at(ep_res.position, ep_res.duration) > 0
+            ):
+                ep_frac = min(max(ep_res.position / ep_res.duration, 0.0), 1.0)
+                ep_rem = max(ep_res.duration - ep_res.position, 0.0)
+            episodes.append(
+                WebStreamEpisode(
+                    number=ep.number,
+                    label=ep.label,
+                    title=ep.title,
+                    current=is_current,
+                    watched=ep_watched,
+                    opened=ep.opened,
+                    resume_fraction=ep_frac,
+                    remaining_s=ep_rem,
+                )
+            )
+        up_next_index = (
+            current_idx + 1 if current_idx is not None and current_idx + 1 < len(episodes) else None
+        )
+        up_next = episodes[up_next_index].number if up_next_index is not None else None
+        playing_title = (
+            _format_web_playing_title(self._playing_web_stream)
+            if self._current_source is PlaybackSource.WEB_STREAM
+            and self._playing_web_stream is not None
+            else None
+        )
+        return WebStreamState(
+            extension=ext,
+            stream=summary,
+            episodes=tuple(episodes),
+            up_next=up_next,
+            up_next_index=up_next_index,
+            phase=self._web_phase,
+            current_source=self._current_source,
+            playing_title=playing_title,
+        )
+
+    def _emit_web_stream(self) -> None:
+        state = self._web_stream_state()
+        if state != self._snapshot.web_stream:
+            self._emit(WebStreamChanged(state))
+
+
+def _unlink_paths(paths_to_remove: Iterable[Path]) -> None:
+    for path in paths_to_remove:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+async def _fetch_relay_bytes(relay_url: str, limit: int) -> bytes:
+    """Fetch a loopback relay subtitle URL, capped at ``limit`` bytes."""
+    timeout = aiohttp.ClientTimeout(total=15.0)
+    try:
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as client,
+            client.get(relay_url) as resp,
+        ):
+            if resp.status != 200:
+                raise SubtitleReadError("web subtitle could not be fetched")
+            data = bytearray()
+            async for chunk in resp.content.iter_chunked(65536):
+                data += chunk
+                if len(data) > limit:
+                    raise SubtitleTooLargeError("subtitle track is too large")
+            return bytes(data)
+    except (SubtitleReadError, SubtitleTooLargeError):
+        raise
+    except (aiohttp.ClientError, TimeoutError, OSError):
+        raise SubtitleReadError("web subtitle could not be fetched") from None

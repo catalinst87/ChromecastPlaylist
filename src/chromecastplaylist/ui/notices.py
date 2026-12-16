@@ -15,13 +15,20 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QResizeEvent, QTextLayout
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from chromecastplaylist.core.commands import Command, Play, Reload, RemoveItems, SelectDevice
+from chromecastplaylist.core.commands import (
+    Command,
+    Play,
+    PlayWebStream,
+    Reload,
+    RemoveItems,
+    SelectDevice,
+)
 from chromecastplaylist.core.errors import FFMPEG_CODES, user_text
 from chromecastplaylist.ui.icons import set_icon
 from chromecastplaylist.ui.theme.glass import FloatingShadowOverlay
 from chromecastplaylist.ui.theme.tokens import RADIUS, SPACING
 
-TOAST_CODES: Final = frozenset({"nothing_loaded"})  # a toast, not a banner (spec 9.1)
+TOAST_CODES: Final = frozenset({"nothing_loaded", "webstream_no_next"})  # toasts, not banners
 WARN_CODES: Final = frozenset({"cast_taken_over"})
 RECONNECTING: Final = "reconnecting"  # ErrorBanner.code of the Reconnecting banner (not an error)
 TOAST_MS: Final = 4000
@@ -106,8 +113,12 @@ def error_actions(code: str, item_id: str | None, selected: str | None) -> tuple
         return (BannerAction(_tr("Remove item"), RemoveItems((item_id,))),)
     if code in FFMPEG_CODES or code in _NETWORK_SETTINGS_CODES:
         return (BannerAction(_tr("Open Settings"), Target.SETTINGS),)
+    if code == "webstream_not_connected":  # FT2.6 (design 4.7): Settings > Web stream
+        return (BannerAction(_tr("Set up..."), Target.SETTINGS),)
     if code == "webstream_listen_failed":  # FT2.3: Settings > Web stream shows the status
         return (BannerAction(_tr("Settings"), Target.SETTINGS),)
+    if code in ("webstream_expired", "webstream_relay_failed", "webstream_no_video"):
+        return (BannerAction(_tr("Try again"), PlayWebStream()),)
     if code.startswith("transcode_"):
         return (
             BannerAction(_tr("Retry"), Reload()),
@@ -134,7 +145,7 @@ def settings_field(code: str) -> str | None:
         return "hardware_accel"
     if code in _NETWORK_SETTINGS_CODES:
         return "server_ports"
-    if code == "webstream_listen_failed":
+    if code in ("webstream_listen_failed", "webstream_not_connected"):
         return "extension_status"
     return None
 

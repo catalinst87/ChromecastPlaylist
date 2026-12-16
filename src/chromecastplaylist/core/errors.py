@@ -730,6 +730,18 @@ class WebStreamRelayError(ChromecastPlaylistError):
     code: ClassVar[str] = "webstream_relay_failed"
 
 
+class WebStreamNoVideoError(ChromecastPlaylistError):
+    """A web stream whose variants list video probed with no video stream (lesson L7)."""
+
+    code: ClassVar[str] = "webstream_no_video"
+
+
+class WebStreamNotReadyError(ChromecastPlaylistError):
+    """Playback was requested for a web stream when no stream has been sent."""
+
+    code: ClassVar[str] = "webstream_not_ready"
+
+
 # ---------------------------------------------------------------------------------------------
 # User text (M4.6.3)
 # ---------------------------------------------------------------------------------------------
@@ -876,6 +888,8 @@ USER_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "from your browser.",
         "webstream_relay_failed": "The web stream stopped answering. Try again, or send it again "
         "from your browser.",
+        "webstream_no_video": "The web stream sent no picture. Send it again from your browser.",
+        "webstream_not_ready": "There is no web stream to play. Send one from your browser.",
     }
 )
 

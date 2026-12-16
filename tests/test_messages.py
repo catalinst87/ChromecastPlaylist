@@ -193,6 +193,10 @@ COMMAND_SAMPLES: list[c.Command] = [
     c.SetShutdownAfterCurrent(True),
     c.SetShutdownAfterCurrent(False),
     c.CancelPendingShutdown(),
+    c.PlayWebStream(),
+    c.PlayWebStream(resume=False),
+    c.ClearWebStream(),
+    c.CancelWebStreamWait(),
 ]
 EVENT_SAMPLES: list[e.Event] = [
     e.StateChanged(e.PlayerState.BUFFERING),
@@ -218,6 +222,46 @@ EVENT_SAMPLES: list[e.Event] = [
     e.PowerChanged(POWER),
     e.MediaChanged(MEDIA),
     e.MediaChanged(None),
+    e.WebStreamChanged(e.WebStreamState()),
+    e.WebStreamChanged(
+        e.WebStreamState(
+            extension=e.WebStreamExtension(e.ExtensionStatus.CONNECTED, "Brave"),
+            stream=e.WebStreamSummary(
+                domain="streamsite.example",
+                title="Starfall Academy",
+                season=1,
+                episode=7,
+                episode_title="The Quiet Comet",
+                audio_label="Sub",
+                server_label="HD-1",
+                height=1080,
+                subtitle_languages=("en", "fr"),
+                subtitle_count=2,
+                sent_at=1700000000.0,
+                page_key="a" * 32,
+                duration=1440.0,
+                resume_position=751.0,
+                watched=False,
+                has_poster=True,
+                has_favicon=True,
+            ),
+            episodes=(
+                e.WebStreamEpisode(number=1, label="1", title="Arrival", watched=True),
+                e.WebStreamEpisode(
+                    number=7,
+                    label="7",
+                    title="The Quiet Comet",
+                    current=True,
+                    resume_fraction=0.52,
+                    remaining_s=689.0,
+                ),
+            ),
+            up_next=8,
+            up_next_index=1,
+            phase=e.WebStreamPhase.READY,
+            current_source=e.PlaybackSource.QUEUE,
+        )
+    ),
     e.ErrorOccurred("cast_timeout", "i1"),
     e.ErrorOccurred("probe_failed"),
     e.Snapshot(),
@@ -960,7 +1004,9 @@ def test_wire_tags_are_stable() -> None:
             # M7.8.2 add an external subtitle file
             "add_external_subtitle "
             # M11.21.3 host computer shutdown
-            "power_off_now set_shutdown_after_current cancel_pending_shutdown"
+            "power_off_now set_shutdown_after_current cancel_pending_shutdown "
+            # FT2.6 web stream playback
+            "play_web_stream clear_web_stream cancel_web_stream_wait"
         )
     )
     assert sorted(e.EVENTS) == sorted(
@@ -972,14 +1018,16 @@ def test_wire_tags_are_stable() -> None:
             # M11.21.3 host computer shutdown
             "power_changed "
             # M11.34 path-free playing file info summary
-            "media_changed"
+            "media_changed "
+            # FT2.6 web stream state
+            "web_stream_changed"
         )
     )
     assert PROTOCOL_VERSION == 1
     assert sorted(e.Snapshot().to_dict()) == sorted(
         _words(
             "v type state progress devices volume queue plan tracks settings playlists thumbnails "
-            "power media"
+            "power media web_stream"
         )
     )
     assert sorted(e.PlayerState) == sorted(

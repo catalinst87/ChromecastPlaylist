@@ -56,6 +56,8 @@ _TEXT: dict[str, str] = {
     "streams are copied into one that works.",
     "mp4_moov_at_end": "The MP4 index is at the end of the file, which makes playback start "
     "slowly; the file is rewritten with the index first.",
+    "web_stream_relay": "Web streams are relayed through ffmpeg into a growing stream for the "
+    "device.",
     # audio
     "audio_codec_unsupported": "The device cannot decode {} audio.",
     "audio_unverified": "Support for {} audio on this device is assumed, not confirmed.",

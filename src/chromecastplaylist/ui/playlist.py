@@ -107,6 +107,7 @@ from chromecastplaylist.core.commands import (
 )
 from chromecastplaylist.core.errors import InvalidDataError, user_text
 from chromecastplaylist.core.events import (
+    PlaybackSource,
     PlayerState,
     PlaylistInfo,
     Progress,
@@ -1739,7 +1740,11 @@ class PlaylistView(QWidget):
         info = self.selected()
         entries = info.entries if info is not None else ()
         self.model.set_rows(info.playlist_id if info else None, entries)
-        active = info is not None and info.playlist_id == s.playlists.active_id
+        active = (
+            info is not None
+            and info.playlist_id == s.playlists.active_id
+            and s.web_stream.current_source is not PlaybackSource.WEB_STREAM
+        )
         self.model.set_play(
             s.queue.current_item_id if active else None,
             s.state,

@@ -156,10 +156,13 @@ Every type of `core/commands.py`. `Fields`: name, `?` when the field has a defau
 | `import_folder` | `path: string`; `playlist_id?: string \| null`; `recursive?: boolean` | `POST /api/load` (`add`, folder) | no: paths |
 | `import_m3u` | `path: string`; `playlist_id?: string \| null` | `POST /api/load` (`add`, M3U) | no: paths |
 | `export_m3u` | `playlist_id: string`; `path: string` | none: it writes a file on the server; the web downloads the playlist instead (7.6) | no: paths |
-| `update_settings` | `audio_languages?: string[] \| null`; `subtitle_languages?: string[] \| null`; `subtitles_enabled?: boolean \| null`; `web_interface_enabled?: boolean \| null`; `resume_on_play?: boolean \| null`; `connect_last_device?: boolean \| null`; `on_quit?: OnQuit \| null`; `theme?: Theme \| null`; `ui_style?: UiStyle \| null`; `video_quality?: VideoQuality \| null`; `hardware_accel?: HardwareAccel \| null`; `ffmpeg_path?: string \| null`; `server_port_first?: integer \| null`; `server_port_last?: integer \| null`; `temp_dir?: string \| null`; `temp_cap_gib?: number \| null`; `web_port?: integer \| null`; `web_bind?: string \| null`; `web_roots?: string[] \| null`; `web_pin?: string \| null`; `subtitle_style?: SubtitleStyle \| null` | `PATCH /api/settings` (allow-list); `POST /api/tracks/subtitle-style` (`subtitle_style` only, 7.8) | allow-list only |
+| `update_settings` | `audio_languages?: string[] \| null`; `subtitle_languages?: string[] \| null`; `subtitles_enabled?: boolean \| null`; `web_interface_enabled?: boolean \| null`; `resume_on_play?: boolean \| null`; `connect_last_device?: boolean \| null`; `on_quit?: OnQuit \| null`; `theme?: Theme \| null`; `ui_style?: UiStyle \| null`; `video_quality?: VideoQuality \| null`; `hardware_accel?: HardwareAccel \| null`; `ffmpeg_path?: string \| null`; `server_port_first?: integer \| null`; `server_port_last?: integer \| null`; `temp_dir?: string \| null`; `temp_cap_gib?: number \| null`; `web_port?: integer \| null`; `web_bind?: string \| null`; `web_roots?: string[] \| null`; `web_pin?: string \| null`; `subtitle_style?: SubtitleStyle \| null`; `web_stream_autostart?: boolean \| null`; `web_stream_auto_next?: boolean \| null` | `PATCH /api/settings` (allow-list); `POST /api/tracks/subtitle-style` (`subtitle_style` only, 7.8) | allow-list only |
 | `power_off_now` | none | `POST /api/power/off` | yes |
 | `set_shutdown_after_current` | `enabled: boolean` | `POST /api/power/after-current` | yes |
 | `cancel_pending_shutdown` | none | `POST /api/power/cancel` | yes |
+| `play_web_stream` | `resume?: boolean` | none (added in FT2.8) | yes |
+| `clear_web_stream` | none | none (added in FT2.8) | yes |
+| `cancel_web_stream_wait` | none | none (added in FT2.8) | yes |
 
 Rules that are not visible in the types (the core enforces them; a violation is `invalid_data` unless named):
 
@@ -301,8 +304,9 @@ Every server frame carries `seq`: an integer, 0 for the first snapshot of the co
 | `thumbnails_changed` | `thumbnails: ThumbnailInfo \| null` | replaces `snapshot.thumbnails` (M8.2): on an item change, and when a sprite job starts or ends |
 | `power_changed` | `power: PowerState` | replaces `snapshot.power` (M11.21): host capability, armed toggle, and 1 Hz post-file countdown |
 | `media_changed` | `media: MediaSummary \| null` | replaces `snapshot.media` (M11.34): path-free probed metadata summary of the active item |
+| `web_stream_changed` | `web_stream: WebStreamState` | replaces `snapshot.web_stream` (FT2.6): URL-free web stream status, metadata and episode list |
 | `error` | `code: string`; `item_id?: string \| null`; `skipped?: boolean`; `detail?: string \| null` | something failed; changes no section. `item_id`: the item it is about; `skipped`: the core went on to the next item; `detail`: a stable token that refines `message` (M9.4.5: `subtitles` or `zscale`, the filter `transcode_filter_missing` lacks; `null` otherwise). Plus `message` |
-| `snapshot` | `state?: PlayerState`; `progress?: Progress`; `devices?: DeviceState`; `volume?: VolumeState`; `queue?: QueueState`; `plan?: PlanInfo \| null`; `tracks?: TrackState`; `settings?: Settings`; `playlists?: PlaylistsState`; `thumbnails?: ThumbnailInfo \| null`; `power?: PowerState`; `media?: MediaSummary \| null` | replaces everything |
+| `snapshot` | `state?: PlayerState`; `progress?: Progress`; `devices?: DeviceState`; `volume?: VolumeState`; `queue?: QueueState`; `plan?: PlanInfo \| null`; `tracks?: TrackState`; `settings?: Settings`; `playlists?: PlaylistsState`; `thumbnails?: ThumbnailInfo \| null`; `power?: PowerState`; `media?: MediaSummary \| null`; `web_stream?: WebStreamState` | replaces everything |
 | `reply` | `req: string \| null`; `ok: boolean`; `error?: Error`; `playlist_id?: string \| null` | web layer only: the answer to one client frame (8.3). `playlist_id`: only in the reply to an accepted `create_playlist` (M7.21.4) |
 
 A section event replaces its whole section (`Snapshot.apply`). The page keeps one store and renders from it.
@@ -453,6 +457,8 @@ Every stable code of `core/errors.py` with its user text (`USER_TEXT`, one table
 | `webstream_browser_only` | This video's server only answers inside the browser, so it can't be cast. |
 | `webstream_expired` | The web stream expired and could not be refreshed. Send it again from your browser. |
 | `webstream_relay_failed` | The web stream stopped answering. Try again, or send it again from your browser. |
+| `webstream_no_video` | The web stream sent no picture. Send it again from your browser. |
+| `webstream_not_ready` | There is no web stream to play. Send one from your browser. |
 
 An unknown code (a newer server, a bug) is shown as "Something went wrong." (`GENERIC_TEXT`).
 
@@ -483,6 +489,7 @@ Field types: `string`, `integer`, `number` (finite), `boolean`, `X[]` (array), `
 | `thumbnails` | `ThumbnailInfo \| null` | seek-preview sprite of the current item; null: nothing loaded (M8.2) |
 | `power` | `PowerState` | host computer shutdown state (M11.21) |
 | `media` | `MediaSummary \| null` | path-free probed metadata summary of the current item; null when nothing is playing/loaded (M11.34) |
+| `web_stream` | `WebStreamState` | URL-free web stream state, extension status and episode list (FT2.6) |
 
 ### Object: MediaSummary
 
@@ -496,6 +503,72 @@ Field types: `string`, `integer`, `number` (finite), `boolean`, `X[]` (array), `
 | `chapter_count` | `integer` | number of chapters |
 | `video` | `VideoSummary \| null` | active video stream; null for audio-only |
 | `audio` | `AudioSummary \| null` | active audio stream; null when silent |
+| `source` | `WebSourceSummary \| null` | web stream source details for Now Playing; null for local files (FT2.6) |
+
+### Object: WebSourceSummary
+
+| Field | Type | Notes |
+|---|---|---|
+| `domain` | `string` | page domain only (never a path or query) |
+| `server_label` | `string \| null` | display server label shown on the page, or null |
+| `browser` | `string \| null` | connected browser name, or null |
+
+### Object: WebStreamState
+
+| Field | Type | Notes |
+|---|---|---|
+| `extension` | `WebStreamExtension` | secret-free browser extension status |
+| `stream` | `WebStreamSummary \| null` | latest sent stream in memory; null when empty |
+| `episodes` | `WebStreamEpisode[]` | episode list in page order (empty when none) |
+| `up_next` | `integer \| null` | episode number of the next episode, or null |
+| `up_next_index` | `integer \| null` | 0-based index into `episodes` of the next episode, or null |
+| `phase` | `WebStreamPhase` | current Web stream view state |
+| `target_episode` | `integer \| null` | target episode number while switching or waiting |
+| `switch_step` | `SwitchStep \| null` | active sub-step during `switching` |
+| `current_source` | `PlaybackSource` | whether `queue` or `web_stream` owns playback |
+| `playing_title` | `string \| null` | formatted title of the currently playing web stream (preserved in W11) |
+
+### Object: WebStreamExtension
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | `ExtensionStatus` | connection state |
+| `browser` | `string \| null` | paired browser name, or null |
+
+### Object: WebStreamSummary
+
+| Field | Type | Notes |
+|---|---|---|
+| `domain` | `string` | page domain only |
+| `title` | `string` | series or page title |
+| `season` | `integer \| null` | season number |
+| `episode` | `integer \| null` | episode number |
+| `episode_title` | `string \| null` | episode title |
+| `audio_label` | `string \| null` | audio label shown on the page (e.g. `Dub`) |
+| `server_label` | `string \| null` | display server label |
+| `height` | `integer \| null` | video height in pixels |
+| `subtitle_languages` | `string[]` | display labels of captured subtitle tracks |
+| `subtitle_count` | `integer` | number of captured subtitle tracks |
+| `sent_at` | `number` | UTC Unix timestamp (seconds) when sent |
+| `page_key` | `string` | opaque hash of the normalised page URL |
+| `duration` | `number \| null` | seconds, or null |
+| `resume_position` | `number \| null` | stored resume position (after `ResumeRule`), or null |
+| `watched` | `boolean` | true when played to the end or past 95 % |
+| `has_poster` | `boolean` | true when a poster image is held in memory |
+| `has_favicon` | `boolean` | true when a site favicon is held in memory |
+
+### Object: WebStreamEpisode
+
+| Field | Type | Notes |
+|---|---|---|
+| `number` | `integer \| null` | episode number, or null |
+| `label` | `string` | display label |
+| `title` | `string \| null` | episode title, or null |
+| `current` | `boolean` | true for the current episode |
+| `watched` | `boolean` | true when watched in the app |
+| `opened` | `boolean` | true when visited in browser history |
+| `resume_fraction` | `number \| null` | 0.0 to 1.0 when in progress |
+| `remaining_s` | `number \| null` | seconds remaining when in progress |
 
 ### Object: VideoSummary
 
@@ -711,6 +784,8 @@ The web view: `ffmpeg_path`, `temp_dir`, `web_roots`, `web_bind` and `web_port` 
 | `server_port_last` | `integer` | |
 | `temp_cap_gib` | `number` | |
 | `subtitle_style` | `SubtitleStyle` | editable (send the whole style) |
+| `web_stream_autostart` | `boolean` | start playing a sent web stream when the TV is idle (desktop-only) |
+| `web_stream_auto_next` | `boolean` | editable |
 
 ### Object: SubtitleStyle
 
@@ -778,3 +853,7 @@ The `error` object of 4 and of `reply` frames: `code: string`, `message: string`
 | `EntryKind` | `dir`, `media`, `playlist`, `other` |
 | `ThumbnailStatus` | `pending`, `ready`, `unavailable` |
 | `HdrFormat` | `none`, `hdr10`, `hlg`, `dolby_vision` |
+| `ExtensionStatus` | `not_connected`, `disconnected`, `off`, `connected`, `unavailable` |
+| `WebStreamPhase` | `idle`, `ready`, `loading`, `playing`, `switching`, `needs_click`, `needs_browser`, `needs_tab`, `needs_pick`, `refreshing` |
+| `SwitchStep` | `opened`, `capturing`, `starting` |
+| `PlaybackSource` | `queue`, `web_stream` |

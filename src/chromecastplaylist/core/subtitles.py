@@ -345,13 +345,17 @@ class SubtitleCache:
 
     def store(self, fingerprint: str, track_key: str, vtt: str) -> Path:
         """Write ``vtt`` for this track and return its path."""
+        return self.store_bytes(fingerprint, track_key, vtt.encode("utf-8"))
+
+    def store_bytes(self, fingerprint: str, track_key: str, data: bytes) -> Path:
+        """Write raw WebVTT ``data`` byte-for-byte for this track (lesson L6)."""
         target = self.path_for(fingerprint, track_key)
         try:
             paths.ensure_dir(self.root)
             fd, temp = tempfile.mkstemp(dir=self.root, suffix=".partial")
             try:
-                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                    handle.write(vtt)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
                 Path(temp).replace(target)
             except BaseException:
                 Path(temp).unlink(missing_ok=True)

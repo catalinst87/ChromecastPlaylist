@@ -474,6 +474,8 @@ class UpdateSettings(Command):
     web_roots: tuple[str, ...] | None = None
     web_pin: str | None = field(default=None, repr=False)
     subtitle_style: SubtitleStyle | None = None  # the whole style (M5.6.6)
+    web_stream_autostart: bool | None = None
+    web_stream_auto_next: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,6 +502,31 @@ class CancelPendingShutdown(Command):
     """Cancel an active post-file shutdown countdown (M11.21.3)."""
 
     TYPE: ClassVar[str] = "cancel_pending_shutdown"
+
+
+@dataclass(frozen=True, slots=True)
+class PlayWebStream(Command):
+    """Start casting the current captured web stream (FT2.6).
+
+    ``resume`` True resumes at the stored position (after ``ResumeRule``); False starts at 0.
+    """
+
+    TYPE: ClassVar[str] = "play_web_stream"
+    resume: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ClearWebStream(Command):
+    """Clear the captured web stream and episode list from memory (FT2.6)."""
+
+    TYPE: ClassVar[str] = "clear_web_stream"
+
+
+@dataclass(frozen=True, slots=True)
+class CancelWebStreamWait(Command):
+    """Cancel a pending web-stream refresh or browser wait (FT2.6/FT2.7)."""
+
+    TYPE: ClassVar[str] = "cancel_web_stream_wait"
 
 
 COMMAND_TYPES: tuple[type[Command], ...] = (
@@ -541,6 +568,9 @@ COMMAND_TYPES: tuple[type[Command], ...] = (
     PowerOffNow,
     SetShutdownAfterCurrent,
     CancelPendingShutdown,
+    PlayWebStream,
+    ClearWebStream,
+    CancelWebStreamWait,
 )
 COMMANDS: dict[str, type[Command]] = build_registry(COMMAND_TYPES)
 

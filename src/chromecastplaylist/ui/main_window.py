@@ -38,12 +38,14 @@ from PySide6.QtCore import (
     QSettings,
     Qt,
     QTimer,
+    QUrl,
     Signal,
 )
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QCloseEvent,
+    QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
     QFont,
@@ -98,7 +100,13 @@ from chromecastplaylist.core.commands import (
     UpdateSettings,
 )
 from chromecastplaylist.core.errors import ChromecastPlaylistError, user_text
-from chromecastplaylist.core.events import PlayerState, Snapshot, TrackKind
+from chromecastplaylist.core.events import (
+    PlayerState,
+    Snapshot,
+    TrackKind,
+    WebStreamPhase,
+    WebStreamState,
+)
 from chromecastplaylist.core.extension_listener import ExtensionState
 from chromecastplaylist.ui import derived
 from chromecastplaylist.ui.bridge import CoreBridge
@@ -162,6 +170,7 @@ from chromecastplaylist.ui.theme.tokens import CONTROL, ICON, RADIUS, SPACING, T
 from chromecastplaylist.ui.tracks import PlanDialog, SubtitleDialog, TrackMenus, popup_at
 from chromecastplaylist.ui.tray import Tray
 from chromecastplaylist.ui.web_dialog import WebDialog
+from chromecastplaylist.ui.web_stream import WebStreamView, is_safe_http_url
 
 VIEW_PANE_MIN_W = 360
 SPLITTER_HANDLE = SPACING["s2"]  # 8 px (matches gap above PlayerBar)
@@ -428,11 +437,18 @@ class MainWindow(QMainWindow):
         self.playlist_view = PlaylistView(self.ui_settings, self.dialogs)
         self.queue_view = QueueView()
         self.library_view = LibraryView()
+        self.web_stream_view = WebStreamView(
+            poster_provider=bridge.web_stream_poster,
+            favicon_provider=bridge.web_stream_favicon,
+            url_provider=bridge.web_stream_page_url,
+        )
+        self._last_web_page_key: str | None = None
         self.settings_view = SettingsView()
         built: dict[View, QWidget] = {
             View.PLAYLIST: self.playlist_view,
             View.QUEUE: self.queue_view,
             View.LIBRARY: self.library_view,
+            View.WEB_STREAM: self.web_stream_view,
             View.DEVICES: self.devices_view,
             View.SETTINGS: self.settings_view,
         }
@@ -579,6 +595,10 @@ class MainWindow(QMainWindow):
         self.queue_view.commandRequested.connect(self.carry_out)
         self.library_view.actionRequested.connect(self.library_action)
         self.library_view.continue_card.commandRequested.connect(self.carry_out)
+        self.web_stream_view.commandRequested.connect(self.carry_out)
+        self.web_stream_view.openPageRequested.connect(self._open_web_page)
+        self.web_stream_view.copyPageRequested.connect(self._copy_web_page)
+        self.web_stream_view.settingsRequested.connect(self._open_web_stream_settings)
         self.playlist_view.continue_card.commandRequested.connect(self.carry_out)
         self.settings_view.commandRequested.connect(self.carry_out)
         self.settings_view.web_access = bridge.web_access  # the card's address and PIN (5.11.2)
@@ -586,6 +606,7 @@ class MainWindow(QMainWindow):
         self.settings_view.styleRequested.connect(self.open_subtitle_dialog)
         self.settings_view.extensionDisconnectRequested.connect(bridge.disconnect_extension)
         bridge.extensionChanged.connect(self._render_extension)
+        bridge.webStreamChanged.connect(self._on_web_stream_changed)
         self.player_bar.queueRequested.connect(lambda: self.sidebar.select(View.QUEUE))
         for any_signal in (
             bridge.snapshotReplaced,
@@ -666,6 +687,7 @@ class MainWindow(QMainWindow):
             (self.sidebar.buttons[View.PLAYLIST], "Ctrl+1"),
             (self.sidebar.buttons[View.QUEUE], "Ctrl+2"),
             (self.sidebar.buttons[View.LIBRARY], "Ctrl+3"),
+            (self.sidebar.buttons[View.WEB_STREAM], "Ctrl+4"),
             (self.sidebar.buttons[View.SETTINGS], "Ctrl+,"),
             (self.overflow_button, "F10"),
         ):
@@ -815,6 +837,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+1", lambda: self.sidebar.select(View.PLAYLIST)),
             ("Ctrl+2", lambda: self.sidebar.select(View.QUEUE)),
             ("Ctrl+3", lambda: self.sidebar.select(View.LIBRARY)),
+            ("Ctrl+4", lambda: self.sidebar.select(View.WEB_STREAM)),
             ("Ctrl+,", lambda: self.sidebar.select(View.SETTINGS)),
             ("Ctrl+L", self.open_device_menu),
             ("Ctrl+I", self.toggle_file_info),
@@ -1263,18 +1286,58 @@ class MainWindow(QMainWindow):
         self._render_web()
         self._render_power()
 
+    def _on_web_stream_changed(self, ws: WebStreamState) -> None:
+        """Render Web stream updates and show W11 toast when a new stream arrives while busy."""
+        prev_key = self._last_web_page_key
+        new_key = ws.stream.page_key if ws.stream is not None else None
+        self._last_web_page_key = new_key
+        s = self.bridge.snapshot
+        busy = s.state in (
+            PlayerState.PLAYING,
+            PlayerState.BUFFERING,
+            PlayerState.PAUSED,
+            PlayerState.LOADING,
+        )
+        if (
+            ws.stream is not None
+            and new_key != prev_key
+            and ws.phase is WebStreamPhase.READY
+            and busy
+        ):
+            self.toast.show_message(
+                _tr("New web stream: {title}").format(title=ws.stream.title or ws.stream.domain)
+            )
+        self._render_views()
+        self._render_player()
+
+    def _open_web_page(self, episode_index: int | None) -> None:
+        url = self.bridge.web_stream_page_url(episode_index)
+        if is_safe_http_url(url) and url is not None:
+            QDesktopServices.openUrl(QUrl(url))
+
+    def _copy_web_page(self, episode_index: int | None) -> None:
+        url = self.bridge.web_stream_page_url(episode_index)
+        if is_safe_http_url(url) and url is not None:
+            QApplication.clipboard().setText(url)
+            self.toast.show_message(_tr("Page address copied."))
+
+    def _open_web_stream_settings(self) -> None:
+        self.sidebar.select(View.SETTINGS)
+        self.settings_view.show_field("extension_status")
+
     def _render_views(self) -> None:
         s = self.bridge.snapshot
         self.playlist_view.show_state(s)
         self.queue_view.show_state(s)
         self.library_view.show_state(s)
+        self.web_stream_view.show_state(s)
         self._render_held()
         self.settings_view.show_settings(s.settings)
 
     def _render_held(self) -> None:
         """Row play buttons and Resume are off while reconnecting (spec 6, M8.7.2)."""
         held = derived.play_held(self.bridge.snapshot, self.bridge.memory)
-        for view in (self.playlist_view, self.queue_view, self.library_view):
+        for view in (self.playlist_view, self.queue_view, self.library_view, self.web_stream_view):
             view.set_play_held(held)
 
     def _render_player(self) -> None:
@@ -1366,6 +1429,7 @@ class MainWindow(QMainWindow):
             self.ui_settings.setValue(DENSITY_KEY, density.value)
         self.playlist_view.list.set_density(density)
         self.queue_view.list.set_density(density)
+        self.web_stream_view.set_density(density)
         self.settings_view.show_appearance(density, self.reduce_effects)
 
     def set_reduce_effects(self, on: bool, *, save: bool = True) -> None:
@@ -1382,6 +1446,7 @@ class MainWindow(QMainWindow):
         for rows in (self.playlist_view.list, self.queue_view.list):
             rows.update_spinner()
             rows.viewport().update()
+        self.web_stream_view.set_reduce_effects(on)
         self.settings_view.show_appearance(self.density, on)
 
     def set_now_playing_layout(self, choice: NowPlayingLayout) -> None:
@@ -1703,6 +1768,7 @@ class MainWindow(QMainWindow):
             self.player_bar.set_narrow(narrow)
             self.playlist_view.set_narrow(narrow)
             self.queue_view.set_narrow(narrow)
+            self.web_stream_view.set_narrow(narrow)
             self.add_button.setText("" if narrow else _tr("Add"))
             self.add_button.setMinimumWidth(CONTROL["button-md"] if narrow else 84)
             self.add_button.setAccessibleName(_tr("Add"))
@@ -1720,6 +1786,8 @@ class MainWindow(QMainWindow):
         self.sidebar.update()
         self.playlist_view.list.viewport().update()
         self.queue_view.list.viewport().update()
+        self.web_stream_view.episode_list.viewport().update()
+        self.web_stream_view.poster.update()
 
     def changeEvent(self, event: QEvent) -> None:
         kind = event.type()

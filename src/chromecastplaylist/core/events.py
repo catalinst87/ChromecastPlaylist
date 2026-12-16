@@ -624,6 +624,34 @@ def _pick_audio(
 
 
 @dataclass(frozen=True, slots=True)
+class WebSourceSummary:
+    """Path- and URL-free source block for Now Playing on web streams (design 4.5, 10.5)."""
+
+    domain: str
+    server_label: str | None = None
+    browser: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.domain, str) or not self.domain:
+            raise InvalidDataError("web_source.domain: expected a non-empty string")
+        for name in ("server_label", "browser"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise InvalidDataError(f"web_source.{name}: expected a string")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "domain": self.domain,
+            "server_label": self.server_label,
+            "browser": self.browser,
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> Self:
+        return decode_fields(cls, data, "web_source")
+
+
+@dataclass(frozen=True, slots=True)
 class MediaSummary:
     """Path-free probed metadata summary of the current item (M11.34, desktop spec 13 N14)."""
 
@@ -635,6 +663,7 @@ class MediaSummary:
     chapter_count: int = 0
     video: VideoSummary | None = None
     audio: AudioSummary | None = None
+    source: WebSourceSummary | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.container, str):
@@ -651,10 +680,17 @@ class MediaSummary:
             raise InvalidDataError("media_summary.video: expected an object")
         if self.audio is not None and not isinstance(self.audio, AudioSummary):
             raise InvalidDataError("media_summary.audio: expected an object")
+        if self.source is not None and not isinstance(self.source, WebSourceSummary):
+            raise InvalidDataError("media_summary.source: expected an object")
 
     @classmethod
     def from_media(
-        cls, info: MediaInfo, plan: PlayPlan | None, tracks: TrackState | None = None
+        cls,
+        info: MediaInfo,
+        plan: PlayPlan | None,
+        tracks: TrackState | None = None,
+        *,
+        source: WebSourceSummary | None = None,
     ) -> Self:
         video = _pick_video(info, plan)
         audio = _pick_audio(info, plan, tracks)
@@ -667,6 +703,7 @@ class MediaSummary:
             chapter_count=len(info.chapters),
             video=None if video is None else VideoSummary.from_stream(video),
             audio=None if audio is None else AudioSummary.from_stream(audio),
+            source=source,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -679,11 +716,133 @@ class MediaSummary:
             "chapter_count": self.chapter_count,
             "video": None if self.video is None else self.video.to_dict(),
             "audio": None if self.audio is None else self.audio.to_dict(),
+            "source": None if self.source is None else self.source.to_dict(),
         }
 
     @classmethod
     def from_dict(cls, data: object) -> Self:
         return decode_fields(cls, data, "media_summary")
+
+
+class ExtensionStatus(StrEnum):
+    """Browser extension connection state as shown in the Web stream view (design 4.3, 10.1)."""
+
+    NOT_CONNECTED = "not_connected"
+    DISCONNECTED = "disconnected"
+    OFF = "off"
+    CONNECTED = "connected"
+    UNAVAILABLE = "unavailable"
+
+
+class WebStreamPhase(StrEnum):
+    """Lifecycle phase of the Web stream view (design 4.4, 10.1)."""
+
+    IDLE = "idle"
+    READY = "ready"
+    LOADING = "loading"
+    PLAYING = "playing"
+    SWITCHING = "switching"
+    NEEDS_CLICK = "needs_click"
+    NEEDS_BROWSER = "needs_browser"
+    NEEDS_TAB = "needs_tab"
+    NEEDS_PICK = "needs_pick"
+    REFRESHING = "refreshing"
+
+
+class SwitchStep(StrEnum):
+    """Sub-step shown in the 3-step episode switch notice (design 4.3, 10.1)."""
+
+    OPENED = "opened"
+    CAPTURING = "capturing"
+    STARTING = "starting"
+
+
+class PlaybackSource(StrEnum):
+    """Which source currently owns playback on the Chromecast (design 10.1)."""
+
+    QUEUE = "queue"
+    WEB_STREAM = "web_stream"
+
+
+@dataclass(frozen=True, slots=True)
+class WebStreamExtension:
+    """Public, secret-free extension status (pairing codes never appear here)."""
+
+    status: ExtensionStatus = ExtensionStatus.NOT_CONNECTED
+    browser: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WebStreamSummary:
+    """URL-free summary of the latest stream sent by the browser extension (design 10.1)."""
+
+    domain: str
+    title: str
+    season: int | None = None
+    episode: int | None = None
+    episode_title: str | None = None
+    audio_label: str | None = None
+    server_label: str | None = None
+    height: int | None = None
+    subtitle_languages: tuple[str, ...] = ()
+    subtitle_count: int = 0
+    sent_at: float = 0.0
+    page_key: str = ""
+    duration: float | None = None
+    resume_position: float | None = None
+    watched: bool = False
+    has_poster: bool = False
+    has_favicon: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.domain, str) or not self.domain:
+            raise InvalidDataError("web_stream_summary.domain: expected a non-empty string")
+        if not isinstance(self.title, str):
+            raise InvalidDataError("web_stream_summary.title: expected a string")
+        _check_int("web_stream_summary.subtitle_count", self.subtitle_count)
+        check_number("web_stream_summary.sent_at", self.sent_at)
+        if self.height is not None:
+            _check_int("web_stream_summary.height", self.height, minimum=1)
+        if self.duration is not None:
+            check_number("web_stream_summary.duration", self.duration)
+        if self.resume_position is not None:
+            check_number("web_stream_summary.resume_position", self.resume_position)
+
+
+@dataclass(frozen=True, slots=True)
+class WebStreamEpisode:
+    """URL-free row in the Web stream episode list (design 4.3, 10.1)."""
+
+    number: int | None = None
+    label: str = ""
+    title: str | None = None
+    current: bool = False
+    watched: bool = False
+    opened: bool = False
+    resume_fraction: float | None = None
+    remaining_s: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.resume_fraction is not None:
+            check_number("web_stream_episode.resume_fraction", self.resume_fraction, maximum=1.0)
+        if self.remaining_s is not None:
+            check_number("web_stream_episode.remaining_s", self.remaining_s)
+
+
+@dataclass(frozen=True, slots=True)
+class WebStreamState:
+    """Snapshot section ``web_stream`` (FT2.6, design 10.1): never holds URLs, headers or tokens."""
+
+    extension: WebStreamExtension = field(default_factory=WebStreamExtension)
+    stream: WebStreamSummary | None = None
+    episodes: tuple[WebStreamEpisode, ...] = ()
+    up_next: int | None = None
+    up_next_index: int | None = None
+    phase: WebStreamPhase = WebStreamPhase.IDLE
+    target_episode: int | None = None
+    switch_step: SwitchStep | None = None
+    current_source: PlaybackSource = PlaybackSource.QUEUE
+    playing_title: str | None = None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -784,6 +943,14 @@ class MediaChanged(SectionEvent):
 
 
 @dataclass(frozen=True, slots=True)
+class WebStreamChanged(SectionEvent):
+    """Web stream state changed (FT2.6, design 10.3)."""
+
+    TYPE: ClassVar[str] = "web_stream_changed"
+    web_stream: WebStreamState
+
+
+@dataclass(frozen=True, slots=True)
 class ErrorOccurred(Event):
     """Something failed. ``code``: a stable code (``core/errors.py``) a front end maps to text.
     ``skipped``: the item failed during an auto-advance and the core went on to the next one
@@ -821,6 +988,7 @@ class Snapshot(Event):
     thumbnails: ThumbnailInfo | None = None
     power: PowerState = field(default_factory=PowerState)
     media: MediaSummary | None = None
+    web_stream: WebStreamState = field(default_factory=WebStreamState)
 
     def apply(self, event: Event) -> "Snapshot":
         """The snapshot after ``event``: a section event replaces its section, a snapshot replaces
@@ -846,6 +1014,7 @@ EVENT_TYPES: tuple[type[Event], ...] = (
     ThumbnailsChanged,
     PowerChanged,
     MediaChanged,
+    WebStreamChanged,
     ErrorOccurred,
     Snapshot,
 )
