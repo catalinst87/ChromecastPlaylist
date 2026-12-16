@@ -772,6 +772,12 @@ class WebStreamNoNextError(ChromecastPlaylistError):
     code: ClassVar[str] = "webstream_no_next"
 
 
+class WebStreamImageNotFoundError(ChromecastPlaylistError):
+    """A web request for the web stream's poster or favicon when none is held (FT2.8)."""
+
+    code: ClassVar[str] = "webstream_image_not_found"
+
+
 # ---------------------------------------------------------------------------------------------
 # User text (M4.6.3)
 # ---------------------------------------------------------------------------------------------
@@ -929,6 +935,7 @@ USER_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "webstream_episode_timeout": "The next episode did not start in your browser in time. "
         "Start it on the page and press Send to app.",
         "webstream_no_next": "This was the last episode in the list.",
+        "webstream_image_not_found": "This picture is not available.",
     }
 )
 

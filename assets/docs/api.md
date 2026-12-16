@@ -53,7 +53,7 @@ Headers on every response: `X-Content-Type-Options: nosniff`, `Referrer-Policy: 
 | `field` | `string \| null` | the request field the error is about (body key, path or query parameter), when known |
 | `retry_after_s` | `integer` | only with `login_throttled` |
 
-HTTP status per code: `400` `invalid_data`, `protocol_version`, `playlist_name_invalid`, `browse_path_invalid`, `browse_not_loadable`, `manual_host_invalid` and the settings check codes (`config_invalid` and its subclasses, `language_invalid`); `401` `not_signed_in`, `session_expired`, `pin_wrong`; `403` `csrf_invalid`, `origin_rejected`, `setting_not_allowed`, `command_not_allowed`, `browse_unreadable`; `404` `route_not_found`, `browse_not_found`, `playlist_not_found`, `playlist_item_not_found`, `thumbnail_not_found`; `405` `method_not_allowed`; `413` `request_too_large`, `subtitle_too_large`; `415` `invalid_data` (wrong content type), `subtitle_unsupported`; `429` `login_throttled`; `500` `internal_error` and any other core code raised synchronously.
+HTTP status per code: `400` `invalid_data`, `protocol_version`, `playlist_name_invalid`, `browse_path_invalid`, `browse_not_loadable`, `manual_host_invalid` and the settings check codes (`config_invalid` and its subclasses, `language_invalid`); `401` `not_signed_in`, `session_expired`, `pin_wrong`; `403` `csrf_invalid`, `origin_rejected`, `setting_not_allowed`, `command_not_allowed`, `browse_unreadable`; `404` `route_not_found`, `browse_not_found`, `playlist_not_found`, `playlist_item_not_found`, `thumbnail_not_found`, `webstream_image_not_found`; `405` `method_not_allowed`; `413` `request_too_large`, `subtitle_too_large`; `415` `invalid_data` (wrong content type), `subtitle_unsupported`; `429` `login_throttled`; `500` `internal_error` and any other core code raised synchronously.
 
 ## 5. Route index
 
@@ -111,6 +111,12 @@ HTTP status per code: `400` `invalid_data`, `protocol_version`, `playlist_name_i
 | POST | `/api/power/off` | session+csrf | `power_off_now` | M11.21 |
 | POST | `/api/power/after-current` | session+csrf | `set_shutdown_after_current` | M11.21 |
 | POST | `/api/power/cancel` | session+csrf | `cancel_pending_shutdown` | M11.21 |
+| POST | `/api/web-stream/play` | session+csrf | `play_web_stream` | FT2.8 |
+| POST | `/api/web-stream/episode` | session+csrf | `play_web_episode` | FT2.8 |
+| POST | `/api/web-stream/cancel` | session+csrf | `cancel_web_stream_wait` | FT2.8 |
+| POST | `/api/web-stream/clear` | session+csrf | `clear_web_stream` | FT2.8 |
+| GET | `/api/web-stream/poster` | session | poster image of the current web stream (7.10) | FT2.8 |
+| GET | `/api/web-stream/favicon` | session | site icon of the current web stream (7.10) | FT2.8 |
 
 A `HEAD` route that aiohttp adds next to a `GET` is not listed. Any other path under `/api/`: `404 route_not_found`; a listed path with another method: `405 method_not_allowed`.
 
@@ -160,10 +166,10 @@ Every type of `core/commands.py`. `Fields`: name, `?` when the field has a defau
 | `power_off_now` | none | `POST /api/power/off` | yes |
 | `set_shutdown_after_current` | `enabled: boolean` | `POST /api/power/after-current` | yes |
 | `cancel_pending_shutdown` | none | `POST /api/power/cancel` | yes |
-| `play_web_stream` | `resume?: boolean` | none (added in FT2.8) | yes |
-| `clear_web_stream` | none | none (added in FT2.8) | yes |
-| `cancel_web_stream_wait` | none | none (added in FT2.8) | yes |
-| `play_web_episode` | `index: integer` | none (added in FT2.8) | yes |
+| `play_web_stream` | `resume?: boolean` | `POST /api/web-stream/play` | yes |
+| `clear_web_stream` | none | `POST /api/web-stream/clear` | yes |
+| `cancel_web_stream_wait` | none | `POST /api/web-stream/cancel` | yes |
+| `play_web_episode` | `index: integer` | `POST /api/web-stream/episode` | yes |
 | `show_episode_tab` | none | none (desktop only) | no: desktop only |
 
 Rules that are not visible in the types (the core enforces them; a violation is `invalid_data` unless named):
@@ -176,6 +182,8 @@ Rules that are not visible in the types (the core enforces them; a violation is 
 - `set_profile_override.profile_id`: an `id` of `devices.profiles` (case does not matter), or `null` for the automatic choice. Over REST an empty string `""` also clears the override (the handler turns it into `null`); over the WebSocket send `null`. Unknown id: `unknown_profile`; unknown device: `device_not_found`.
 - `play_item.resume`: `true` starts the playlist's remembered item where `play` would resume it (when `resume_on_play` is on); otherwise the item starts at 0.
 - `add_external_subtitle`: the file is added to the item as an external track after the files found next to the media (`x:<n>`, numbered on). For the current item it is selected at once and, while casting, loaded again at the current position (a Gen1 reads tracks only at the LOAD). The same file twice is added once. Kept in memory until the app quits. Unknown item: `playlist_item_not_found`; a file that is not a text subtitle: `subtitle_unsupported`.
+- `play_web_stream.resume`: `true` starts the sent web stream at its stored position (when `resume_on_play` is on), `false` from 0. No stream held: `webstream_not_ready` event.
+- `play_web_episode.index`: 0-based index into `web_stream.episodes` (not the episode number, which may be missing or repeated); no stream or out of range: `webstream_not_ready` event. The core asks the paired browser extension to load that episode in the user's tab; the web never talks to the extension and cannot send a stream (`show_episode_tab` is desktop-only). `cancel_web_stream_wait` ends a wait for the browser (phases `switching`, `needs_*`, `refreshing`); `clear_web_stream` stops the web stream if it plays (its position is saved) and forgets it.
 - `load_files` replaces the items of the **active** playlist. The page asks first when that playlist is not empty ("Replace the items of {playlist}?"; user decision 2026-11-21); the API itself does not ask.
 
 Example frames (each block is decoded by the contract test):
@@ -258,7 +266,7 @@ The content is built from the playlist's stored items (manual order) with the M5
 
 `GET` returns `{"settings": Settings, "editable": [...], "version": "1.0.6"}`: the web view of the settings (7.1 filter), the names a web client may change, and the app version (Settings > About; M7.15, M11.28). `PATCH` takes a JSON object with some of the editable fields (values as in `update_settings`).
 
-The **allow-list** (`editable`): `resume_on_play`, `connect_last_device`, `on_quit`, `video_quality`, `subtitles_enabled`, `audio_languages`, `subtitle_languages`, `subtitle_style`. Any other key, known or not, is refused with `403 setting_not_allowed` (`field` = the key) and nothing changes: never `ffmpeg_path` (runs a program), `web_roots` (file access), `temp_dir`, `temp_cap_gib`, `hardware_accel`, the port settings, `web_*`, `web_pin`, `theme` and `ui_style` (the desktop's). The same allow-list applies to `update_settings` frames on the WebSocket (`reply` with `setting_not_allowed`).
+The **allow-list** (`editable`): `resume_on_play`, `connect_last_device`, `on_quit`, `video_quality`, `subtitles_enabled`, `audio_languages`, `subtitle_languages`, `subtitle_style`, `web_stream_auto_next` (the Web stream card's Autoplay switch). Any other key, known or not, is refused with `403 setting_not_allowed` (`field` = the key) and nothing changes: never `ffmpeg_path` (runs a program), `web_roots` (file access), `temp_dir`, `temp_cap_gib`, `hardware_accel`, the port settings, `web_*`, `web_pin`, `theme` and `ui_style` (the desktop's). The same allow-list applies to `update_settings` frames on the WebSocket (`reply` with `setting_not_allowed`).
 
 `PATCH` checks types and runs the core's settings check (`settings.validate`) on the merged values before it sends the command, so a bad value fails the request: `400` with the check's code (`language_invalid`, `config_invalid`, ...) and `field`. Success: `202 {"ok": true, "restart_required": [...]}` (names among the changed fields that apply only after a restart; none of the allow-listed fields does today, so it is `[]`). The new values arrive as `settings_changed`; a save failure (`settings_unwritable`) as an `error` event.
 
@@ -275,6 +283,13 @@ The **allow-list** (`editable`): `resume_on_play`, `connect_last_device`, `on_qu
 - `GET /api/thumbnails/{key}/{n}.jpg`: sheet `n` (0-based) of the current item's sprite, a 1600 x 900 JPEG of 10 x 10 cells of `frame_width` x `frame_height` (160 x 90). Frame `i` (the picture at `i * interval_s` seconds, `i < count`) is in sheet `i // 100`, at column `i % 10`, row `(i % 100) // 10`. Cells past `count` are black.
 - The sheet route answers only when `key` matches `^[0-9a-f]{32}$`, `n` matches `^[0-9]{1,3}$`, `key` is the snapshot's `thumbnails.key` with `status` `ready`, and `n < sheets`. Everything else, also a sheet file gone from the cache, is `404 thumbnail_not_found` (`field` `key` or `n`): one code for every miss, so nothing can be probed. The file is found by the core from the checked key and number, never from a path in the URL; the cache is not a browse root.
 - Success: `200`, `Content-Type: image/jpeg`, `Cache-Control: private, max-age=86400, immutable`, `ETag: "<key>-<n>"` (the exception of 3).
+
+### 7.10 Web stream (`/api/web-stream/...`, FT2.8)
+
+The phone's Web stream view renders `snapshot.web_stream` (`WebStreamState`, 11) and sends the four commands of 6 (REST routes or WebSocket frames). Nothing in this API reaches the browser extension listener (a separate loopback-only listener of the desktop app), shows its pairing code or token, or accepts a stream: streams only come from the paired extension. The snapshot never holds a page URL, stream URL, header or image address; `page_key` is an opaque hash.
+
+- `GET /api/web-stream/poster`, `GET /api/web-stream/favicon`: the image bytes the extension sent with the current stream (poster at most 64 KB, favicon at most 8 KB; type, magic bytes and size were checked when the stream arrived), `200` with its `Content-Type` (`image/webp`, `image/jpeg` or `image/png`) and `Cache-Control: no-store`. No stream, or a stream without that image (`web_stream.stream.has_poster` / `has_favicon` false): `404 webstream_image_not_found`. Query parameters are ignored; the page adds `?v=<page_key>-<sent_at>` so a new stream's picture is fetched again.
+- The page draws the poster in the 2:3 slot (portrait fills it, anything else sits on a blurred copy) and, without one, the default poster coloured by the FNV-1a hash of the title (`core/webstream.py` `poster_shift`, same value as the desktop).
 
 ## 8. WebSocket (`GET /api/ws`)
 
@@ -466,6 +481,7 @@ Every stable code of `core/errors.py` with its user text (`USER_TEXT`, one table
 | `webstream_needs_click` | Press play in your browser. Casting continues when the video starts. |
 | `webstream_episode_timeout` | The next episode did not start in your browser in time. Start it on the page and press Send to app. |
 | `webstream_no_next` | This was the last episode in the list. |
+| `webstream_image_not_found` | This picture is not available. |
 
 An unknown code (a newer server, a bug) is shown as "Something went wrong." (`GENERIC_TEXT`).
 

@@ -7,7 +7,7 @@ const NOT_TEXT = new Set(["checkbox", "radio", "button", "submit", "reset", "ran
 const OWNS_SPACE = 'button, a[href], summary, input, select, textarea, [role="slider"], [role="tab"], [role="checkbox"], [role^="menuitem"], [role="option"]';
 const OWNS_ARROWS = 'input, select, textarea, [role="slider"], [role="tab"], [role="tablist"], [role="menu"], [role="listbox"], [role="radiogroup"]';
 const LETTERS = { k: "playPause", m: "mute", n: "next", p: "previous", x: "stop", d: "devices" };
-const ROUTES = { 1: "#/", 2: "#/queue", 3: "#/library" };
+const ROUTES = { 1: "#/", 2: "#/queue", 3: "#/library", 4: "#/web" };
 
 /** True when `el` takes text: letters typed there are text, not shortcuts. */
 export function typing(el) {

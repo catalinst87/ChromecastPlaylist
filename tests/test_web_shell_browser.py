@@ -167,9 +167,9 @@ def test_routes_and_tab_keys(page: Page, server: LiveServer) -> None:
     assert page.evaluate("location.hash") == "#/queue"
     expect(page.locator("#view-queue")).to_be_visible()
     expect(page.locator("#view-playlist")).to_be_hidden()
-    page.keyboard.press("End")
-    expect(page.locator("#tab-library")).to_be_focused()
-    expect(page.locator("#tab-library")).to_have_attribute("aria-selected", "true")
+    page.keyboard.press("End")  # FT2.8: Web stream is the last tab
+    expect(page.locator("#tab-webstream")).to_be_focused()
+    expect(page.locator("#tab-webstream")).to_have_attribute("aria-selected", "true")
     page.keyboard.press("ArrowRight")  # wraps
     expect(page.locator("#tab-playlist")).to_have_attribute("aria-selected", "true")
     page.evaluate("location.hash = '#/nowhere'")

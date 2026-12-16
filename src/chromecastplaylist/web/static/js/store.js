@@ -14,6 +14,8 @@ export const SECTION_OF = {
   settings_changed: "settings",
   thumbnails_changed: "thumbnails",
   power_changed: "power",
+  media_changed: "media",
+  web_stream_changed: "web_stream",
 };
 
 const FRAME_KEYS = new Set(["v", "type", "seq"]);

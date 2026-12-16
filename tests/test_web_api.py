@@ -609,3 +609,146 @@ async def test_power_routes_security_methods_and_validation(
         )
         assert body["field"] == "enabled"
     assert fake.sent == []
+
+
+# ---- FT2.8: Web stream routes --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "command"),
+    [
+        ("/api/web-stream/play", None, c.PlayWebStream()),
+        ("/api/web-stream/play", {"resume": False}, c.PlayWebStream(resume=False)),
+        ("/api/web-stream/episode", {"index": 0}, c.PlayWebEpisode(0)),
+        ("/api/web-stream/episode", {"index": 11}, c.PlayWebEpisode(11)),
+        ("/api/web-stream/cancel", None, c.CancelWebStreamWait()),
+        ("/api/web-stream/clear", {}, c.ClearWebStream()),
+    ],
+)
+async def test_web_stream_route_dispatches_its_command(
+    client: TestClient, fake: FakeCore, path: str, body: object, command: c.Command
+) -> None:
+    r = await post(client, path, body)
+    assert r.status == 202, await r.text()
+    assert fake.sent == [command]
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "field"),
+    [
+        ("/api/web-stream/episode", {}, "index"),
+        ("/api/web-stream/episode", {"index": -1}, "index"),
+        ("/api/web-stream/episode", {"index": True}, "index"),
+        ("/api/web-stream/episode", {"index": 1.5}, "index"),
+        ("/api/web-stream/episode", {"index": "2"}, "index"),
+        ("/api/web-stream/play", {"resume": "yes"}, "resume"),
+        ("/api/web-stream/play", {"resume": None}, "resume"),
+    ],
+)
+async def test_web_stream_route_refuses_bad_fields(
+    client: TestClient, fake: FakeCore, path: str, body: object, field: str
+) -> None:
+    got = await error(await post(client, path, body), 400, "invalid_data")
+    assert got["field"] == field
+    assert fake.sent == []
+
+
+async def test_web_stream_writes_need_csrf_and_origin(client: TestClient, fake: FakeCore) -> None:
+    h = headers(client)
+    for path in ("/api/web-stream/play", "/api/web-stream/episode", "/api/web-stream/clear"):
+        r = await client.post(path, json={"index": 0}, headers={**h, auth.CSRF_HEADER: "x"})
+        await error(r, 403, "csrf_invalid")
+        r = await client.post(
+            path, json={"index": 0}, headers={**h, "Origin": "http://evil.example"}
+        )
+        await error(r, 403, "origin_rejected")
+    assert fake.sent == []
+
+
+def _png(width: int, height: int) -> bytes:
+    from script_modules import load_script
+
+    data: bytes = load_script("make_fixtures").png_bytes(width, height, (40, 90, 160))
+    return data
+
+
+@pytest.mark.parametrize(("path", "attr"), [("poster", "poster"), ("favicon", "favicon")])
+async def test_web_stream_images_are_served_from_memory_or_404(
+    client: TestClient, fake: FakeCore, path: str, attr: str
+) -> None:
+    from chromecastplaylist.core.webstream import CapturedImage
+
+    url = f"/api/web-stream/{path}"
+    await error(await client.get(url), 404, "webstream_image_not_found")
+    data = _png(64, 96)
+    setattr(fake, attr, CapturedImage("image/png", data, 64, 96, source="og"))
+    r = await client.get(url + "?v=abc-1")  # the page's cache key is ignored
+    assert r.status == 200
+    assert r.headers["Content-Type"] == "image/png"
+    assert r.headers["Cache-Control"] == "no-store"
+    assert "Access-Control-Allow-Origin" not in r.headers
+    assert await r.read() == data
+    r = await client.post(url, headers=headers(client))
+    await error(r, 405, "method_not_allowed")
+
+
+async def test_web_stream_images_need_a_session() -> None:
+    guard = Auth()
+    await guard.set_pin(PIN)
+    async with TestClient(TestServer(create_app(guard, FakeCore()))) as cl:
+        for path in ("/api/web-stream/poster", "/api/web-stream/favicon"):
+            await error(await cl.get(path), 401, "not_signed_in")
+
+
+def test_no_web_route_or_frame_reaches_the_extension_listener() -> None:
+    """FT2.8: the web never talks to the browser extension. No route names it, the web package
+    never imports its listener, and the only extension command (show the episode tab) is
+    refused on the socket; no command carries a stream."""
+    import pathlib
+
+    from chromecastplaylist.web import ws
+    from helpers.api_contract import app_routes
+
+    paths = {p for _, p in app_routes(create_app())}
+    assert not any(word in p for p in paths for word in ("extension", "pair", "capture"))
+    web_dir = pathlib.Path(api.__file__).parent
+    for source in web_dir.glob("*.py"):
+        assert "extension_listener" not in source.read_text(encoding="utf-8"), source.name
+    assert c.ShowEpisodeTab.TYPE in ws.REFUSED
+    assert c.ShowEpisodeTab not in api.COMMAND_ROUTES.values()
+    stream_fields = {"stream", "url", "page_url", "master_url", "headers", "token", "code"}
+    for cls in c.COMMANDS.values():
+        assert not stream_fields & set(cls.__dataclass_fields__), cls
+
+
+async def test_web_stream_routes_edges(client: TestClient, fake: FakeCore) -> None:
+    """FT2.8 break-it: a huge index goes to the core (which answers ``webstream_not_ready`` when
+    it is out of range); JSON floats such as ``1e3`` are refused; no path parameter; GET on the
+    command routes is 405; the image routes ignore any query and refuse a foreign Origin."""
+    from chromecastplaylist.core.webstream import CapturedImage
+
+    h = {**headers(client), "Content-Type": "application/json"}
+    r = await client.post("/api/web-stream/episode", data='{"index": 1e3}', headers=h)
+    assert (await error(r, 400, "invalid_data"))["field"] == "index"
+    r = await client.post(
+        "/api/web-stream/episode", data='{"index": 10000000000000000000}', headers=h
+    )
+    assert r.status == 202
+    assert fake.sent == [c.PlayWebEpisode(10**19)]
+    fake.sent.clear()
+    r = await client.post("/api/web-stream/episode/3", json={}, headers=headers(client))
+    await error(r, 404, "route_not_found")
+    for path in ("play", "episode", "cancel", "clear"):
+        await error(await client.get(f"/api/web-stream/{path}"), 405, "method_not_allowed")
+    assert fake.sent == []
+
+    data = _png(64, 96)
+    fake.poster = CapturedImage("image/png", data, 64, 96, source="og")
+    for query in ("?v=../../etc/passwd", "?v=%00%ff", "?path=/etc/passwd", "?v=a&v=b"):
+        r = await client.get("/api/web-stream/poster" + query)
+        assert r.status == 200 and await r.read() == data, query
+    r = await client.head("/api/web-stream/poster")
+    assert r.status == 200 and r.headers["Content-Type"] == "image/png"
+    r = await client.get("/api/web-stream/poster", headers={"Origin": "http://evil.example"})
+    await error(r, 403, "origin_rejected")
+    await error(await client.get("/api/web-stream/favicon"), 404, "webstream_image_not_found")

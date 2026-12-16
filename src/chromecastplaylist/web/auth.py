@@ -64,6 +64,7 @@ _STATUS: Final = {
     "manual_host_invalid": 400,
     "route_not_found": 404,
     "thumbnail_not_found": 404,
+    "webstream_image_not_found": 404,
     "method_not_allowed": 405,
     "request_too_large": 413,
     "command_not_allowed": 403,

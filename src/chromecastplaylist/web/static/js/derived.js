@@ -28,6 +28,18 @@ export const playHeld = (snap, { takeover = false, lost = false } = {}) =>
 export const nothingLoaded = (snap) => snap.plan == null;
 export const playMode = (snap) => snap.plan?.plan?.mode ?? null;
 
+/** True while the web stream owns playback (FT2.8; desktop ui/player.py). */
+export const webSource = (snap) => snap.web_stream?.current_source === "web_stream";
+
+/** Web stream phases that wait for the browser or a refresh (desktop player bar "loaded"). */
+export const WEB_WAITING = new Set(["refreshing", "switching", "needs_click", "needs_browser", "needs_tab", "needs_pick"]);
+
+/** The player title: the web stream's (W11 keeps the playing one) or the current item's. */
+export function playingTitle(snap) {
+  if (webSource(snap)) return snap.web_stream.playing_title || snap.web_stream.stream?.title || null;
+  return currentEntry(snap)?.title ?? null;
+}
+
 export function currentEntry(snap) {
   const id = snap.queue?.current_item_id ?? null;
   return id === null ? null : (snap.queue.entries.find((e) => e.item_id === id) ?? null);
@@ -161,6 +173,14 @@ export function nextAlerts(alerts, { frame = null, snap = null, sent = null } = 
 
 /** The status line under the player title (desktop 5.7, first match; web 6 "Finished"). */
 export function statusLine(snap, switching = null, lost = false) {
+  if (webSource(snap)) {
+    const ws = snap.web_stream;
+    if (ws.phase === "refreshing") return S.ws.switchingStatus;
+    if (ws.phase === "switching") {
+      return ws.target_episode != null ? S.ws.loadingEpisodeStatus(ws.target_episode) : S.ws.loadingNextStatus;
+    }
+    if (WEB_WAITING.has(ws.phase)) return S.ws.waitingStatus;
+  }
   if (switching?.active && S.switching[switching.kind]) return S.switching[switching.kind];
   if (snap.state === "loading" || (switching?.active && switching.kind === "reload")) return S.loading;
   if (snap.state === "buffering") return S.buffering;
@@ -180,7 +200,9 @@ export function playerControls(snap, { takeover = false, lost = false, switching
   const status = deviceStatus(snap);
   const device = status === "none" || status === "unreachable" ? S.chooseDeviceFirst : null;
   const nothing = nothingLoaded(snap);
-  const queueEmpty = (snap.queue?.entries?.length ?? 0) === 0;
+  const web = webSource(snap);
+  const playable = web ? snap.web_stream.stream != null || !nothing : (snap.queue?.entries?.length ?? 0) > 0;
+  const noEpisodes = web && (snap.web_stream.episodes?.length ?? 0) === 0 ? "" : null;
   const isPlaying = playing ?? PLAYING.has(snap.state);
   const released = takeover || lost; // transport except Play
   const reconnecting = status === "reconnecting" && !released ? "" : null; // all transport
@@ -190,12 +212,12 @@ export function playerControls(snap, { takeover = false, lost = false, switching
   return {
     playing: isPlaying,
     playLabel: takeover ? S.takeBack : isPlaying ? S.pause : S.play,
-    play: device ?? reconnecting ?? (queueEmpty ? "" : null),
+    play: device ?? reconnecting ?? (playable ? null : ""),
     stop: transport ?? (nothing ? "" : null),
-    next: transport,
-    previous: transport,
-    shuffle: transport ?? (activePlaylist(snap) === null ? "" : null),
-    repeat: transport ?? (activePlaylist(snap) === null ? "" : null),
+    next: transport ?? noEpisodes, // web stream: episodes (design 4.5)
+    previous: transport ?? noEpisodes,
+    shuffle: transport ?? (web ? S.notForWebStreams : activePlaylist(snap) === null ? "" : null),
+    repeat: transport ?? (web ? S.notForWebStreams : activePlaylist(snap) === null ? "" : null),
     seek: transport ?? (nothing || duration === null || duration <= 0 ? "" : null) ?? busy,
     volume: device ?? ((snap.volume?.level ?? null) === null ? "" : null),
     tracks: device ?? busy, // the Subtitles and Audio buttons (5.6)
@@ -380,6 +402,7 @@ const NETWORK = /^(cast_connect_failed|cast_timeout|cast_not_connected|device_no
 const RETRY_RELOAD = /^(transcode_.*|cast_command_failed|cast_error|cast_playback_failed)$/;
 // desktop 9.1 "Dismiss" only: a toast that stays until dismissed (5.11), not a banner
 const TOAST = /^(nothing_loaded|audio_track_invalid|subtitle_.*)$/;
+const WEB_RETRY = /^webstream_(expired|relay_failed|no_video)$/; // "Try again" (design 4.7)
 const DESKTOP_SETTING = /^(ffmpeg_.*|no_free_port|port_range_invalid|interface_override_invalid|local_address_invalid)$/;
 
 /**
@@ -391,7 +414,9 @@ export function errorView(frame) {
   const text = errorText(frame);
   const itemId = typeof frame?.item_id === "string" ? frame.item_id : null;
   const view = { kind: "banner", code, text, hint: null, actions: [], itemId };
-  if (TOAST.test(code)) view.kind = "toast";
+  if (code === "webstream_no_next") view.kind = "note"; // a 4 s toast (design 4.7, W10)
+  else if (TOAST.test(code)) view.kind = "toast";
+  else if (WEB_RETRY.test(code)) view.actions.push("play-web-stream");
   else if (MEDIA.test(code)) {
     if (frame.skipped === true) view.hint = S.hintSkipped;
     if (itemId !== null) view.actions.push("remove-item");

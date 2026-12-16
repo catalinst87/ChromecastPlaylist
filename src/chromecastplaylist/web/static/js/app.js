@@ -2,7 +2,7 @@
 // 5.12, 6, 7.4), plus the wiring of the player, device card and banners (M7.12; 5.2, 5.6, 9),
 // header Search, the skeleton rows while connecting and the keyboard map (M7.19; 4, 6, 8.1),
 // the Library tab (M7.14; 5.7), the tracks and "Why transcoding?" sheets, the Settings view and
-// the error toasts (M7.15; 5.8-5.11).
+// the error toasts (M7.15; 5.8-5.11), and the Web stream view (FT2.8).
 // Views render from the store; later steps fill them in.
 
 import { onUnauthorized, request, resumeSession, setCsrf, Unreachable } from "./api.js";
@@ -28,6 +28,7 @@ import { createSettings } from "./settings.js";
 import { S } from "./strings.js";
 import { LINK, Store } from "./store.js";
 import { createPlanSheet, createTracks } from "./tracks.js";
+import { createWebStream } from "./webstream.js";
 import { LinkClient, OFFLINE_GRACE_MS } from "./ws.js";
 
 const $ = (id) => document.getElementById(id);
@@ -40,10 +41,11 @@ const VIEWS = {
   "#/": "playlist",
   "#/queue": "queue",
   "#/library": "library",
+  "#/web": "webstream",
   "#/devices": "devices",
   "#/settings": "settings",
 };
-const TITLES = { playlist: S.playlist, queue: S.queue, library: S.library, devices: S.devices, settings: S.settings };
+const TITLES = { playlist: S.playlist, queue: S.queue, library: S.library, webstream: S.webStream, devices: S.devices, settings: S.settings };
 const lg = matchMedia("(min-width: 1024px)");
 
 export const store = new Store();
@@ -126,6 +128,12 @@ function renderView(section, view) {
     if (view === "library" && store.snapshot !== null) {
       if (section.firstChild !== library.node || section.childNodes.length !== 1) section.replaceChildren(library.node);
       library.show(); // lists the roots again and refreshes the open folder
+      syncWrites(section);
+      return;
+    }
+    if (view === "webstream" && store.snapshot !== null) {
+      if (section.firstChild !== webStream.node || section.childNodes.length !== 1) section.replaceChildren(webStream.node);
+      webStream.render();
       syncWrites(section);
       return;
     }
@@ -552,6 +560,7 @@ const settingsView = createSettings({
   signOut,
   openStyle: (trigger) => tracks.open("style", trigger),
 });
+const webStream = createWebStream({ store, send, online, held });
 const power = createPower({ store, send, syncWrites, closeMore: closeMenu });
 const QUIET = new Set(["position_changed", "volume_changed"]); // frames the lists do not show
 
@@ -617,6 +626,10 @@ function live(frame) {
   }
   if (!QUIET.has(frame?.type)) {
     if (view === "settings") settingsView.render();
+    if (view === "webstream") {
+      webStream.render();
+      syncWrites(webStream.node);
+    }
     tracks.render();
     planSheet.render();
   }
@@ -646,6 +659,7 @@ function showError(frame) {
   if (frame.code === "manual_host_invalid" && devicesShown()) {
     ($("device-sheet").open ? sheetPanel : viewPanel).showFieldError(view.text);
   } else if (view.kind === "toast") errorToast(view.text);
+  else if (view.kind === "note") toast(view.text, 4000);
   else banners.showError(view, store.snapshot.devices.selected);
 }
 

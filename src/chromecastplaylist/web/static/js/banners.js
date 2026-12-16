@@ -73,6 +73,7 @@ export function createBanners({ slot, send, openDevices, syncWrites }) {
         actions.push(button(S.removeItem, () => send({ type: "remove_items", item_ids: [view.itemId], playlist_id: null })));
       if (action === "reselect" && view.selected)
         actions.push(button(S.retry, () => send({ type: "select_device", uuid: view.selected })));
+      if (action === "play-web-stream") actions.push(button(S.tryAgain, () => send({ type: "play_web_stream", resume: true })));
       if (action === "choose-device") actions.push(button(S.chooseDevice, openDevices, false));
     }
     const extra = [];

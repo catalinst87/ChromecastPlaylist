@@ -3197,3 +3197,60 @@ def test_web_switch_phase_preservation_double_disconnect_reopen_previous_and_pla
         upstream.expire_status = None
         ext.stop()
         rig.close()
+
+
+@requires_ffmpeg
+def test_web_api_serves_the_sent_pictures_and_no_stream_secret(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.8: a real core behind the web app. ``GET /api/state`` holds the URL-free web stream
+    summary (no page path, signed token, cookie or image bytes), the image routes serve exactly
+    the bytes the extension sent, and a phone ``clear`` forgets them (404 afterwards)."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from chromecastplaylist.web.auth import CSRF_HEADER, Auth
+    from chromecastplaylist.web.server import create_app
+    from helpers.web_auth import PIN, origin
+
+    rig = Rig(tmp_path, autostart=False)
+    ext = rig.connect_extension()
+    try:
+        ext.send_stream(_stream_payload(upstream))
+        _wait_until(lambda: rig.service.snapshot().web_stream.stream is not None)
+
+        async def run() -> None:
+            guard = Auth()
+            await guard.set_pin(PIN)
+            async with TestClient(TestServer(create_app(guard, rig.service))) as cl:
+                r = await cl.post("/api/login", json={"pin": PIN}, headers={"Origin": origin(cl)})
+                csrf = (await r.json())["csrf_token"]
+                state = await cl.get("/api/state")
+                text = await state.text()
+                for secret in (SECRET_TOKEN, SECRET_COOKIE, SECRET_PAGE_PATH, upstream.base):
+                    assert secret not in text, secret
+                assert base64.b64encode(TINY_PNG).decode("ascii") not in text
+                stream = json.loads(text)["web_stream"]["stream"]
+                assert stream["title"] == "Starfall Academy"
+                assert stream["has_poster"] is True and stream["has_favicon"] is True
+                for name in ("poster", "favicon"):
+                    got = await cl.get(f"/api/web-stream/{name}?v={stream['page_key']}-1")
+                    assert got.status == 200
+                    assert got.headers["Content-Type"] == "image/png"
+                    assert await got.read() == TINY_PNG
+                r = await cl.post(
+                    "/api/web-stream/clear", headers={"Origin": origin(cl), CSRF_HEADER: csrf}
+                )
+                assert r.status == 202
+                await asyncio.to_thread(
+                    _wait_until, lambda: rig.service.snapshot().web_stream.stream is None
+                )
+                for name in ("poster", "favicon"):
+                    got = await cl.get(f"/api/web-stream/{name}")
+                    assert got.status == 404
+                    body = await got.json()
+                    assert body["error"]["code"] == "webstream_image_not_found"
+
+        asyncio.run(run())
+    finally:
+        ext.stop()
+        rig.close()

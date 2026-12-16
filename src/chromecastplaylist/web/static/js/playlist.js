@@ -128,7 +128,7 @@ export function createSubtitlePicker({ online, toast }) {
  * arrow keys, Home/End; Esc, Tab, a press outside or a scroll close it. item() adds an entry
  * that closes the menu, then runs with the trigger.
  */
-function createMenu(label) {
+export function createMenu(label) {
   const node = el("div", { class: "menu mat-popover list-menu", role: "menu", "aria-label": label, hidden: "" });
   document.body.append(node);
   let trigger = null;

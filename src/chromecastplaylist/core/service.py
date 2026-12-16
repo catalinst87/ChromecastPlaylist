@@ -1097,12 +1097,14 @@ class CoreService:
         self._extension_watcher = callback
 
     def web_stream_poster(self) -> CapturedImage | None:
-        """The latest web stream's poster bytes (in-process Qt-only query, memory only)."""
+        """The latest web stream's poster bytes (memory only; in-process callers: the desktop and
+        the web image route, never an event or the snapshot)."""
         stream = self._web_stream
         return None if stream is None else stream.poster
 
     def web_stream_favicon(self) -> CapturedImage | None:
-        """The latest web stream's site favicon bytes (in-process Qt-only query, memory only)."""
+        """The latest web stream's site favicon bytes (memory only; in-process callers: the desktop
+        and the web image route, never an event or the snapshot)."""
         stream = self._web_stream
         return None if stream is None else stream.favicon
 

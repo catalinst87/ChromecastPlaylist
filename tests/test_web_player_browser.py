@@ -599,6 +599,8 @@ def test_every_error_code_shows_the_server_text(page: Page, server: LiveServer) 
         server.core.emit(e.ErrorOccurred(code, item_id="i1"))
         if code in ("nothing_loaded", "audio_track_invalid") or code.startswith("subtitle_"):
             expect(page.locator(".toast--error")).to_have_text(text)  # M7.15: toast, not banner
+        elif code == "webstream_no_next":  # FT2.8: a 4 s note toast (design 4.7)
+            expect(page.locator(".toast").filter(has_text=text)).to_have_count(1)
         else:
             expect(banner).to_have_text(text)
         if code in ("cast_taken_over", "cast_device_lost"):  # their own banners

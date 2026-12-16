@@ -94,7 +94,8 @@ def test_shortcut_table(page: Page, server: LiveServer) -> None:
         ["route", "#/queue", None],
         ["route", "#/library", None],
     ]
-    assert got["four"] is None and got["esc"][0] == "escape"
+    assert got["four"] == ["route", "#/web", None]  # FT2.8: the Web stream tab
+    assert got["esc"][0] == "escape"
     assert got["typing"] == [None, None, None, None]
     assert got["ctrl"] == [None, None, None]
     assert got["shiftLetters"] == [None, None]

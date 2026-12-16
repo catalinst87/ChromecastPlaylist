@@ -9,6 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from chromecastplaylist.core import commands as c
 from chromecastplaylist.core.events import Snapshot
+from chromecastplaylist.core.webstream import CapturedImage
 from chromecastplaylist.web import auth
 from chromecastplaylist.web.auth import Auth
 from chromecastplaylist.web.server import create_app
@@ -26,6 +27,8 @@ class FakeCore:
         self.durations: dict[Path, float] = {}  # media_durations answers (M7.23.4)
         self.pending = False
         self.duration_asks: list[list[Path]] = []
+        self.poster: CapturedImage | None = None  # web_stream_poster answers (FT2.8)
+        self.favicon: CapturedImage | None = None
 
     def dispatch(
         self, command: c.Command, done: Callable[[str | None], None] | None = None
@@ -46,6 +49,12 @@ class FakeCore:
         self.duration_asks.append(list(paths))
         known = {p: self.durations[p] for p in paths if p in self.durations}
         return known, self.pending and len(known) < len(set(paths))
+
+    def web_stream_poster(self) -> CapturedImage | None:
+        return self.poster
+
+    def web_stream_favicon(self) -> CapturedImage | None:
+        return self.favicon
 
 
 @pytest.fixture

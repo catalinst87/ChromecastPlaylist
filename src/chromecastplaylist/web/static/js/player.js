@@ -2,7 +2,7 @@
 // by CSS: a bottom sheet with detents below md, the docked now-playing card at md, the player
 // bar at lg. Renders from the store; every control sends one command.
 
-import { activePlaylist, currentEntry, frameRect, playerControls, playMode, selectedDevice, statusLine } from "./derived.js";
+import { WEB_WAITING, activePlaylist, frameRect, playerControls, playingTitle, playMode, selectedDevice, statusLine, webSource } from "./derived.js";
 import { MODE_UI, applyWrite, setDisabled, setIcon, setLabel } from "./dom.js";
 import { formatTime, seekValueText } from "./format.js";
 import { Slider } from "./slider.js";
@@ -339,9 +339,10 @@ export function createPlayer({ root, store, send, context, openTracks, now = () 
     const released = { takeover: takeover !== null, lost: lost !== null };
     controls = playerControls(snap, { ...released, switching, playing: optimistic?.playing ?? null });
     const c = controls;
-    const entry = currentEntry(snap);
+    const title = playingTitle(snap);
     const loaded = snap.plan != null;
-    nodes.title.textContent = loaded && entry ? entry.title : S.nothingPlaying;
+    const shown = loaded || (webSource(snap) && WEB_WAITING.has(snap.web_stream.phase));
+    nodes.title.textContent = shown && title ? title : S.nothingPlaying;
     nodes.title.title = nodes.title.textContent;
 
     const progress = snap.progress ?? { position: 0, duration: null };

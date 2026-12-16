@@ -51,7 +51,7 @@
   <!-- Shell (3, 4). One DOM for all sizes: components.css places it as the phone column (base),
        the two-column grid (md) or the sidebar grid with the player bar (lg). -->
   <div id="shell" class="shell" data-link="connecting" hidden>
-    <a class="skip-link" href="#main">Skip to playlist</a>
+    <a class="skip-link" href="#main">Skip to main content</a>
 
     <!-- lg only (3.3): the tabs become the sidebar's nav items -->
     <nav id="sidebar" class="sidebar mat-bar" aria-label="Views">
@@ -67,6 +67,9 @@
       </a>
       <a class="sidebar__item" href="#/library" data-route="#/library">
         <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-folder"/></svg>Library
+      </a>
+      <a class="sidebar__item" href="#/web" data-route="#/web">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-tv-minimal-play"/></svg>Web stream
       </a>
       <hr class="separator sidebar__divider" aria-hidden="true">
       <a class="sidebar__item" href="#/devices" data-route="#/devices">
@@ -215,6 +218,9 @@
           <button id="tab-library" class="segmented__item" type="button" role="tab" aria-controls="view-library" data-route="#/library">
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-folder"/></svg>Library
           </button>
+          <button id="tab-webstream" class="segmented__item" type="button" role="tab" aria-controls="view-webstream" data-route="#/web">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-tv-minimal-play"/></svg>Web stream
+          </button>
         </div>
       </nav>
     </div>
@@ -238,6 +244,7 @@
       <section id="view-playlist" class="view" role="tabpanel" aria-labelledby="tab-playlist" data-view="playlist" hidden></section>
       <section id="view-queue" class="view" role="tabpanel" aria-labelledby="tab-queue" data-view="queue" hidden></section>
       <section id="view-library" class="view" role="tabpanel" aria-labelledby="tab-library" data-view="library" hidden></section>
+      <section id="view-webstream" class="view" role="tabpanel" aria-labelledby="tab-webstream" data-view="webstream" hidden></section>
       <section id="view-devices" class="view" aria-labelledby="devices-title" data-view="devices" hidden></section>
       <section id="view-settings" class="view" aria-labelledby="settings-title" data-view="settings" hidden></section>
     </main>
@@ -362,7 +369,7 @@
           <tr><th scope="row"><kbd>Alt</kbd>+<kbd>Up</kbd> <kbd>Alt</kbd>+<kbd>Down</kbd></th><td>Move the focused row</td></tr>
           <tr><th scope="row"><kbd>Delete</kbd></th><td>Remove the focused or selected rows</td></tr>
           <tr><th scope="row"><kbd>/</kbd></th><td>Search</td></tr>
-          <tr><th scope="row"><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></th><td>Playlist, Queue or Library</td></tr>
+          <tr><th scope="row"><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></th><td>Playlist, Queue, Library or Web stream</td></tr>
           <tr><th scope="row"><kbd>D</kbd></th><td>Devices</td></tr>
           <tr><th scope="row"><kbd>?</kbd></th><td>This list</td></tr>
           <tr><th scope="row"><kbd>Esc</kbd></th><td>Close the top layer, clear the search</td></tr>

@@ -134,7 +134,18 @@ def test_components_css_uses_tokens_only() -> None:
     css = (STATIC_DIR / "css" / "components.css").read_text(encoding="utf-8")
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", css)
-    assert not re.search(r"\b(rgb|hsl)a?\(", css)
+    # relative colour from a token (FT2.8 default poster, design 4.3a) is derived, not a literal
+    assert not re.search(r"\b(rgb|hsl)a?\((?!from var\(--)", css)
+    # ...but only there: the accent token's own hue turned by --ws-h (design 4.3a), so the
+    # exception cannot hide a literal colour written as hsl(from var(--x) 0 100% 50%) elsewhere
+    relative = [rule for rule in css.split("}") if re.search(r"\b(rgb|hsl)a?\(from", rule)]
+    assert relative, "the default poster gradient moved; update this check"
+    for rule in relative:
+        assert rule.lstrip().startswith(".ws-poster--default {"), rule
+        calls = re.findall(r"\b(?:rgb|hsl)a?\(from (var\(--[\w-]+\)) ([^ )]+)", rule)
+        assert calls and all(var == "var(--accent)" for var, _ in calls), rule
+        assert all("--ws-h" in hue for _, hue in calls), rule
+        assert "--ws-h: calc(h + " in rule  # the hue stays the token's
     assert "backdrop-filter" not in css  # 2.4: only the base materials blur
 
 

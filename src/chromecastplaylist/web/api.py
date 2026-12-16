@@ -29,6 +29,7 @@ from chromecastplaylist.core.errors import (
     ManualHostError,
     SettingNotAllowedError,
     ThumbnailNotFoundError,
+    WebStreamImageNotFoundError,
     user_text,
 )
 from chromecastplaylist.core.events import (
@@ -46,6 +47,7 @@ from chromecastplaylist.core.events import (
 )
 from chromecastplaylist.core.messages import decode_fields, loads
 from chromecastplaylist.core.settings import Settings, validate
+from chromecastplaylist.core.webstream import CapturedImage
 from chromecastplaylist.web import wire
 from chromecastplaylist.web.auth import error_response
 
@@ -72,6 +74,12 @@ class WebCore(Protocol):
     def media_durations(self, paths: Sequence[Path]) -> tuple[dict[Path, float], bool]:
         """Known durations of library files, and True while others still wait for a background
         probe (``CoreService.media_durations``, M7.23.4)."""
+
+    def web_stream_poster(self) -> CapturedImage | None:
+        """The current web stream's poster bytes, checked at the extension boundary (FT2.8)."""
+
+    def web_stream_favicon(self) -> CapturedImage | None:
+        """The current web stream's site icon bytes, checked at the extension boundary (FT2.8)."""
 
 
 CORE: Final = web.AppKey("core", WebCore)
@@ -105,6 +113,10 @@ COMMAND_ROUTES: Final[dict[str, type[c.Command]]] = {
     "/api/power/off": c.PowerOffNow,
     "/api/power/after-current": c.SetShutdownAfterCurrent,
     "/api/power/cancel": c.CancelPendingShutdown,
+    "/api/web-stream/play": c.PlayWebStream,
+    "/api/web-stream/episode": c.PlayWebEpisode,
+    "/api/web-stream/cancel": c.CancelWebStreamWait,
+    "/api/web-stream/clear": c.ClearWebStream,
 }
 """``POST`` routes; a ``{name}`` path parameter fills the command field of that name."""
 
@@ -293,6 +305,23 @@ async def _thumbnail_sheet(request: web.Request) -> web.Response:
     return web.Response(body=body, content_type="image/jpeg", headers=headers)
 
 
+def _web_stream_image(
+    read: Callable[[WebCore], CapturedImage | None],
+) -> Callable[[web.Request], Awaitable[web.Response]]:
+    """``GET /api/web-stream/poster`` and ``/favicon`` (api.md 7.10): the image bytes the
+    extension sent (type, magic bytes, size and dimensions checked in ``core/webstream.py``),
+    never its address. None held: ``404 webstream_image_not_found``. ``no-store`` like every
+    ``/api/`` answer; the page adds ``?v=`` per stream so a new picture is fetched."""
+
+    async def handle(request: web.Request) -> web.Response:
+        image = read(request.app[CORE])
+        if image is None:
+            return error_response(WebStreamImageNotFoundError("no web stream image"))
+        return web.Response(body=image.data, content_type=image.content_type)
+
+    return handle
+
+
 async def _subtitle_style(request: web.Request) -> web.Response:
     """``POST /api/tracks/subtitle-style``: ``{"subtitle_style": SubtitleStyle}`` -> an
     ``update_settings`` with that one field; no other setting can come through this route."""
@@ -366,6 +395,12 @@ class _NoCore:
     def media_durations(self, paths: Sequence[Path]) -> tuple[dict[Path, float], bool]:
         return {}, False
 
+    def web_stream_poster(self) -> CapturedImage | None:
+        return None
+
+    def web_stream_favicon(self) -> CapturedImage | None:
+        return None
+
 
 def add_routes(app: web.Application, core: WebCore | None) -> None:
     """The M7.5, M7.7, M7.9 and M7.10 routes and ``GET /api/state``, sending to ``core`` (None: a
@@ -385,3 +420,7 @@ def add_routes(app: web.Application, core: WebCore | None) -> None:
     app.router.add_get("/api/settings", _settings)
     app.router.add_patch("/api/settings", _patch_settings)
     app.router.add_get("/api/state", _state)
+    app.router.add_get("/api/web-stream/poster", _web_stream_image(lambda c: c.web_stream_poster()))
+    app.router.add_get(
+        "/api/web-stream/favicon", _web_stream_image(lambda c: c.web_stream_favicon())
+    )
