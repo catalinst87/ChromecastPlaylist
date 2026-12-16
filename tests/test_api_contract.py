@@ -34,6 +34,7 @@ from helpers.api_contract import (
 WEB_EDITABLE_SETTINGS = frozenset(api.EDITABLE)
 WEB_ONLY_SERVER_FRAMES = frozenset({"reply"})
 WEB_ONLY_CLIENT_FRAMES = frozenset({"resync"})
+DESKTOP_ONLY_COMMANDS = frozenset({"show_episode_tab"})
 
 _TICKED = re.compile(r"`([^`]+)`")
 _ROUTE = re.compile(r"\b(GET|POST|PATCH|DELETE) (/[^`\s]*)")
@@ -210,7 +211,7 @@ def test_commands_carrying_paths_are_refused_on_the_socket() -> None:
         hints = typing.get_type_hints(cls)
         carries_path = any(Path in _leaves(tp) for tp in hints.values())
         ws = COMMAND_ROWS[name]["WebSocket"]
-        if carries_path:
+        if carries_path or name in DESKTOP_ONLY_COMMANDS:
             assert ws.startswith("no"), name
         elif name == "update_settings":
             assert ws == "allow-list only"

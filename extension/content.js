@@ -535,7 +535,12 @@
       if (!(e.target instanceof HTMLVideoElement)) return;
       playedVideos.add(e.target);
       videoActivity.set(e.target, Date.now());
-      if (enabled) scan();
+      if (enabled) {
+        scan();
+        if (isVisibleVideo(e.target)) {
+          void sendRuntime({ type: "video_playing", video: describeVideo(e.target) });
+        }
+      }
     },
     true,
   );
@@ -1076,6 +1081,229 @@
     };
   }
 
+  // ---- FT2.7: In-page notice, muted start, pause/mute, Next control ------------------------
+
+  const NOTICE_CSS = `
+    :host {
+      all: initial;
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      margin: 0;
+      padding: 0;
+      border: 0;
+      inset: 12px auto auto 50%;
+      background: transparent;
+      overflow: visible;
+      pointer-events: none;
+    }
+    :host(:not(:popover-open)) { display: none !important; }
+    .cpn {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      max-width: 30rem;
+      padding: 10px 14px;
+      border-radius: 14px;
+      border: 1px solid rgb(255 255 255 / 0.22);
+      background: rgb(7 17 28 / 0.9);
+      color: #eaf3fc;
+      font: 500 14px/1.35 system-ui, -apple-system, sans-serif;
+      box-shadow: 0 6px 24px rgb(0 0 0 / 0.5);
+      -webkit-backdrop-filter: blur(8px);
+      backdrop-filter: blur(8px);
+    }
+    .cpn svg { width: 20px; height: 20px; color: #2dfaea; flex: none; }
+    .cpn--warn svg { color: #ffc266; }
+  `;
+
+  let noticeHost = null;
+  let noticeEl = null;
+  let noticeIcon = null;
+  let noticeText = null;
+  let watchingUserAct = false;
+  let pauseGuardUntil = 0;
+
+  function onUserInput(e) {
+    if (!e.isTrusted) return;
+    pauseGuardUntil = 0;
+    if (watchingUserAct) {
+      watchingUserAct = false;
+      void sendRuntime({ type: "user_acted" });
+    }
+  }
+  document.addEventListener("pointerdown", onUserInput, true);
+  document.addEventListener("keydown", onUserInput, true);
+
+  function showNotice(text, tone = "progress") {
+    if (!isTop) return;
+    if (!noticeHost) {
+      noticeHost = document.createElement("cp-notice");
+      noticeHost.setAttribute("popover", "manual");
+      const root = noticeHost.attachShadow({ mode: "closed" });
+      const style = document.createElement("style");
+      style.textContent = NOTICE_CSS;
+      noticeEl = document.createElement("div");
+      noticeEl.className = "cpn";
+      noticeIcon = document.createElement("span");
+      noticeIcon.style.display = "inline-flex";
+      noticeText = document.createElement("span");
+      noticeEl.append(noticeIcon, noticeText);
+      root.append(style, noticeEl);
+    }
+    const isWarn = tone === "warn";
+    noticeEl.className = isWarn ? "cpn cpn--warn" : "cpn";
+    noticeEl.setAttribute("role", isWarn ? "alert" : "status");
+    noticeIcon.replaceChildren(makeSvg(isWarn ? "triangle-alert" : "cast"));
+    noticeText.textContent = text;
+    noticeHost.dataset.cpTone = tone;
+    noticeHost.dataset.cpText = text;
+    const parent = document.body || document.documentElement;
+    if (parent && noticeHost.parentNode !== parent) parent.append(noticeHost);
+    try {
+      if (!noticeHost.matches(":popover-open")) noticeHost.showPopover();
+    } catch {
+      // ignore if detached
+    }
+    watchingUserAct = tone === "progress";
+  }
+
+  function hideNotice() {
+    watchingUserAct = false;
+    if (!noticeHost) return;
+    try {
+      if (noticeHost.matches(":popover-open")) noticeHost.hidePopover();
+    } catch {
+      // ignore
+    }
+    noticeHost.remove();
+    noticeHost = null;
+    noticeEl = null;
+    noticeIcon = null;
+    noticeText = null;
+  }
+
+  function startPlayerMuted(tryClick = false) {
+    const videos = [...document.querySelectorAll("video")];
+    let playing = false;
+    for (const v of videos) {
+      try {
+        v.muted = true;
+        if (!v.paused && v.readyState >= 2) {
+          playing = true;
+          continue;
+        }
+        // Do not await play(): in a hidden tab the promise stays pending (spike Q3).
+        const p = v.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+    let clicked = false;
+    if (tryClick && !playing) {
+      // Generic play button selector (never site-specific)
+      const playBtn = document.querySelector(
+        'button[aria-label*="play" i], [role="button"][aria-label*="play" i], .play-button, .play-overlay, [data-play]',
+      );
+      if (playBtn instanceof HTMLElement) {
+        const r = playBtn.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          playBtn.click();
+          clicked = true;
+        }
+      } else if (!isTop && window.innerWidth >= MIN_W && window.innerHeight >= MIN_H) {
+        // Embedded player iframe with a custom overlay (spike Q3)
+        const el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+        if (el instanceof HTMLElement && el.tagName !== "CP-SEND-BTN") {
+          el.click();
+          clicked = true;
+        }
+      }
+    }
+    return { hasVideo: videos.length > 0, playing, clicked };
+  }
+
+  function pauseAndMuteAll() {
+    pauseGuardUntil = Date.now() + 1500;
+    const enforce = () => {
+      for (const v of document.querySelectorAll("video")) {
+        try {
+          v.muted = true;
+          if (!v.paused) v.pause();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    enforce();
+    // FT2.11 finding 3: some sites briefly unmute/resume right after capture.
+    const guardTimer = setInterval(() => {
+      if (Date.now() >= pauseGuardUntil) {
+        clearInterval(guardTimer);
+        return;
+      }
+      enforce();
+    }, 250);
+  }
+
+  function isElementVisible(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return false;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.pointerEvents === "none") return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function clickNextControl(episodeNumber, episodeLabel, allowNext = true) {
+    if (!isTop) return { clicked: false };
+    // 1. If a specific episode was requested on a button-only episode list, match its button.
+    if (episodeNumber != null || episodeLabel) {
+      const wanted = episodeNumber != null ? String(episodeNumber) : String(episodeLabel);
+      const numRe = /^(?:ep(?:isode)?\.?\s*)?(\d{1,4})(?:\s*[:.\-·].*)?$/i;
+      for (const btn of document.querySelectorAll('button, [role="button"]')) {
+        if (!isElementVisible(btn) || btn.closest("header, footer, nav")) continue;
+        const txt = cleanText(btn.textContent || btn.getAttribute("aria-label") || "", 80);
+        const m = numRe.exec(txt);
+        if ((m && m[1] === wanted) || txt.toLowerCase() === wanted.toLowerCase()) {
+          btn.click();
+          return { clicked: true };
+        }
+      }
+    }
+    if (!allowNext) return { clicked: false };
+    // 2. Generic "Next" / "Next episode" control (strict whole-label match: never matches brand names).
+    const nextRe = /^(?:next(?:\s+ep(?:isode)?)?|ep(?:isode)?\s+next|next\s*[›»→]|[›»→])$/i;
+    for (const el of document.querySelectorAll('button, a, [role="button"]')) {
+      if (!isElementVisible(el) || el.closest("header, footer")) continue;
+      const label = cleanText(el.textContent || "", 60);
+      const aria = cleanText(el.getAttribute("aria-label") || el.title || "", 60);
+      if ((label && nextRe.test(label)) || (aria && nextRe.test(aria))) {
+        el.click();
+        return { clicked: true };
+      }
+    }
+    // 3. Fallback: button immediately following an active episode button in a button-only group.
+    const activeSel = '[aria-current="true"], [aria-current="page"], [aria-pressed="true"], [aria-selected="true"], .active, .current, .selected';
+    const epBtnRe = /^(?:ep(?:isode)?\.?\s*)?\d{1,4}\b/i;
+    for (const active of document.querySelectorAll(activeSel)) {
+      if (!(active instanceof HTMLElement) || active.closest("header, footer, nav")) continue;
+      const actText = cleanText(active.textContent || "", 60);
+      if (!epBtnRe.test(actText)) continue;
+      const parent = active.parentElement;
+      if (!parent) continue;
+      const siblings = [...parent.querySelectorAll('button, [role="button"]')].filter(isElementVisible);
+      const idx = siblings.indexOf(active);
+      if (idx >= 0 && idx + 1 < siblings.length) {
+        siblings[idx + 1].click();
+        return { clicked: true };
+      }
+    }
+    return { clicked: false };
+  }
+
   // ---- Messages from background.js ---------------------------------------------------------
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
@@ -1109,6 +1337,29 @@
       reply({ ok: true });
       return;
     }
+    if (msg.type === "start_player_muted") {
+      reply(startPlayerMuted(Boolean(msg.tryClick)));
+      return;
+    }
+    if (msg.type === "pause_and_mute") {
+      pauseAndMuteAll();
+      reply({ ok: true });
+      return;
+    }
+    if (msg.type === "click_next_control" && isTop) {
+      reply(clickNextControl(msg.episode_number ?? null, msg.episode_label ?? null, msg.allow_next !== false));
+      return;
+    }
+    if (msg.type === "show_notice" && isTop) {
+      showNotice(String(msg.text || ""), msg.tone === "warn" ? "warn" : "progress");
+      reply({ ok: true });
+      return;
+    }
+    if (msg.type === "hide_notice" && isTop) {
+      hideNotice();
+      reply({ ok: true });
+      return;
+    }
   });
 
   // ---- Toggle lifecycle --------------------------------------------------------------------
@@ -1121,6 +1372,7 @@
       notifiedTab = false;
       notifiedDrm = false;
       removeAllButtons();
+      hideNotice();
       return;
     }
     if (!scanTimer) scanTimer = setInterval(scan, 500);

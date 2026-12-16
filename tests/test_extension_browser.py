@@ -1399,3 +1399,589 @@ def test_track_and_xhr_subtitle_bursts_preserve_playlists_thumbs_and_trim_limits
     assert stream.master_url.endswith("/media/main/master.m3u8"), stream.master_url
     assert len(stream.subtitles) == 41
     assert all("thumbs.vtt" not in s.url for s in stream.subtitles)
+
+
+def test_load_episode_navigates_fronts_pauses_restores_and_excludes_own_history(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """FT2.7: load_episode navigates series tab, captures, pauses browser copy, restores focus."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    listener.listener.on_event = lambda k, d: events.append((k, dict(d)))
+
+    ep_page = ctx.new_page()
+    ep_page.goto(f"{fixture_site.site_origin}/watch/starfall-academy/1?audio=dub")
+    btn = ep_page.frame_locator("#player").locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    ep1 = listener.listener.last_stream
+    assert ep1 is not None and ep1.metadata.episode == 1
+
+    # Switch to another tab so the series tab is in the background
+    other_page = ctx.new_page()
+    other_page.goto(f"{fixture_site.site_origin}/no-video")
+    other_page.bring_to_front()
+    other_tab_id = _tab_id_for_url(ctx, "/no-video")
+
+    listener.listener.last_stream = None
+    ep8_url = f"{fixture_site.site_origin}/watch/starfall-academy/8?audio=dub"
+    ok = listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-nav-1",
+                "tab_id": ep1.tab_id,
+                "url": ep8_url,
+                "episode_number": 8,
+                "episode_title": "Eclipse Drill",
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    assert ok is True
+
+    _until(lambda: listener.listener.last_stream is not None, seconds=15.0)
+    ep8 = listener.listener.last_stream
+    assert ep8 is not None
+    assert ep8.metadata.episode == 8
+    assert ep8.master_url.endswith("/media/main/master.m3u8")
+
+    steps = [
+        d.get("step") for k, d in events if k == "switch_progress" and d.get("id") == "sw-nav-1"
+    ]
+    assert "opened" in steps and "capturing" in steps and "starting" in steps
+
+    # Browser video in the episode tab is paused and muted after capture (FT2.11 finding 3)
+    vid_state = (
+        ep_page.frame_locator("#player")
+        .locator("#v")
+        .evaluate("v => ({ paused: v.paused, muted: v.muted })")
+    )
+    assert vid_state["paused"] is True and vid_state["muted"] is True
+
+    # Previous tab was restored after bringing the episode tab to the front
+    worker = ctx.service_workers[0]
+    _until(
+        lambda: (
+            worker.evaluate(
+                "() => chrome.tabs.query({ active: true, lastFocusedWindow: true })"
+                ".then(ts => ts[0]?.id)"
+            )
+            == other_tab_id
+        ),
+        seconds=5.0,
+    )
+
+    # Extension's own navigation for Ep 8 must not count as a user "Opened" visit (design 4.3)
+    ep8_row = next(e for e in ep8.episodes if e.number == 8)
+    assert ep8_row.opened is False
+    ep1_row = next(e for e in ep8.episodes if e.number == 1)
+    assert ep1_row.opened is True
+
+
+def test_load_episode_needs_click_shows_notice_panel_a2_and_continues_on_real_click(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """FT2.7: player ignoring synthetic clicks hits needs_click, notice, A2, then resumes."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+    worker = ctx.service_workers[0]
+    worker.evaluate("() => chrome.storage.session.set({ testLoadLimitMs: 1200 })")
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    listener.listener.on_event = lambda k, d: events.append((k, dict(d)))
+
+    ep_page = ctx.new_page()
+    ep_page.goto(f"{fixture_site.site_origin}/watch/starfall-academy/7?audio=dub")
+    btn = ep_page.frame_locator("#player").locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    ep7 = listener.listener.last_stream
+    assert ep7 is not None
+
+    listener.listener.last_stream = None
+    trusted_url = f"{fixture_site.site_origin}/watch/trusted-click"
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-click-1",
+                "tab_id": ep7.tab_id,
+                "url": trusted_url,
+                "episode_number": 8,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+
+    _until(
+        lambda: any(
+            k == "switch_status"
+            and d.get("id") == "sw-click-1"
+            and d.get("status") == "needs_click"
+            for k, d in events
+        ),
+        seconds=12.0,
+    )
+
+    # In-page warn notice visible in the series tab
+    notice = ep_page.locator("cp-notice")
+    expect(notice).to_be_visible(timeout=5000)
+    expect(notice).to_have_attribute("data-cp-tone", "warn")
+    assert "Press play to continue episode 8" in (notice.get_attribute("data-cp-text") or "")
+
+    # Panel renders A2 "Needs you" with "Go to the episode tab"
+    expect(panel.locator("#status-text")).to_have_text("Needs you", timeout=5000)
+    expect(panel.locator(".hero__title")).to_have_text("Press play on episode 8")
+    expect(panel.locator("#primary")).to_have_text("Go to the episode tab")
+
+    # Real (trusted) click on the player overlay captures & sends the stream automatically
+    ep_page.frame_locator("#player").locator("#play-overlay").click()
+    _until(lambda: listener.listener.last_stream is not None, seconds=12.0)
+    captured = listener.listener.last_stream
+    assert captured is not None
+    assert captured.master_url.endswith("/media/main/master.m3u8")
+    expect(ep_page.locator("cp-notice")).to_have_count(0, timeout=5000)
+    vid_paused = ep_page.frame_locator("#player").locator("#v").evaluate("v => v.paused")
+    assert vid_paused is True
+
+
+def test_load_episode_next_control_and_follow_tab_needs_pick(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """FT2.7: URL-less pages use generic Next control if found, else needs_pick + follow-tab."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    listener.listener.on_event = lambda k, d: events.append((k, dict(d)))
+
+    # Part A: page with "Next episode" button + "U-NEXT" decoy -> clicks real Next episode
+    page_next = ctx.new_page()
+    page_next.goto(f"{fixture_site.site_origin}/watch/next-control")
+    btn1 = page_next.frame_locator("#player").locator("cp-send-btn")
+    expect(btn1).to_be_visible(timeout=10000)
+    btn1.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    s1 = listener.listener.last_stream
+    assert s1 is not None and s1.metadata.episode == 1
+
+    listener.listener.last_stream = None
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-next-btn",
+                "tab_id": s1.tab_id,
+                "next_control": True,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    _until(lambda: listener.listener.last_stream is not None, seconds=12.0)
+    s2 = listener.listener.last_stream
+    assert s2 is not None
+    assert s2.metadata.episode == 2
+    assert s2.master_url.endswith("/media/plain.mp4")
+    # Must NOT have clicked the U-NEXT brand decoy link
+    assert "/no-video" not in page_next.url
+
+    # Part B: page with NO Next control -> needs_pick, then user starts Ep 2 -> auto-sent (W7)
+    listener.listener.last_stream = None
+    page_pick = ctx.new_page()
+    page_pick.goto(f"{fixture_site.site_origin}/watch/no-next-control")
+    btn_pick = page_pick.frame_locator("#player").locator("cp-send-btn")
+    expect(btn_pick).to_be_visible(timeout=10000)
+    btn_pick.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    p1 = listener.listener.last_stream
+    assert p1 is not None and p1.metadata.episode == 1
+
+    listener.listener.last_stream = None
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-pick-1",
+                "tab_id": p1.tab_id,
+                "next_control": True,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    _until(
+        lambda: any(
+            k == "switch_status" and d.get("id") == "sw-pick-1" and d.get("status") == "needs_pick"
+            for k, d in events
+        ),
+        seconds=8.0,
+    )
+
+    # User picks Episode 2 on the page without pressing Send to app -> follow-tab sends it!
+    page_pick.locator("#manual-ep2").click()
+    _until(lambda: listener.listener.last_stream is not None, seconds=12.0)
+    p2 = listener.listener.last_stream
+    assert p2 is not None
+    assert p2.metadata.episode == 2
+    assert p2.master_url.endswith("/media/plain.mp4")
+
+
+def test_load_episode_closed_tab_reopens_and_show_tab_false_needs_tab_and_user_acted(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """FT2.7 edge cases: closed series tab reopens & restores focus, show_tab=False emits
+    needs_tab without fronting, and user tab switch during bring-to-front is respected."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+    worker = ctx.service_workers[0]
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    listener.listener.on_event = lambda k, d: events.append((k, dict(d)))
+
+    # 1) Series tab closed before load_episode -> opens new background tab, captures, pauses,
+    #    and keeps/restores focus on the user's other tab.
+    ep_page = ctx.new_page()
+    ep_page.goto(f"{fixture_site.site_origin}/watch/starfall-academy/1?audio=dub")
+    btn = ep_page.frame_locator("#player").locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    ep1 = listener.listener.last_stream
+    assert ep1 is not None
+
+    other_page = ctx.new_page()
+    other_page.goto(f"{fixture_site.site_origin}/no-video")
+    other_page.bring_to_front()
+    other_tab_id = _tab_id_for_url(ctx, "/no-video")
+    ep_page.close()
+
+    listener.listener.last_stream = None
+    ep8_url = f"{fixture_site.site_origin}/watch/starfall-academy/8?audio=dub"
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-closed-tab",
+                "tab_id": ep1.tab_id,
+                "url": ep8_url,
+                "episode_number": 8,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    _until(lambda: listener.listener.last_stream is not None, seconds=15.0)
+    ep8 = listener.listener.last_stream
+    assert ep8 is not None and ep8.metadata.episode == 8 and ep8.tab_id != ep1.tab_id
+    active_after = worker.evaluate(
+        "() => chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(ts => ts[0]?.id)"
+    )
+    assert active_after == other_tab_id
+
+    # 2) show_tab=False on a hidden tab whose player requires interaction -> needs_tab (W6b),
+    #    tab stays in the background, panel shows "Needs you" / "Show the episode tab".
+    worker.evaluate("() => chrome.storage.session.set({ testLoadLimitMs: 1000 })")
+    hidden_ep = ctx.new_page()
+    hidden_ep.goto(f"{fixture_site.site_origin}/watch/starfall-academy/7?audio=dub")
+    btn_h = hidden_ep.frame_locator("#player").locator("cp-send-btn")
+    expect(btn_h).to_be_visible(timeout=10000)
+    listener.listener.last_stream = None
+    btn_h.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    s_hidden = listener.listener.last_stream
+    assert s_hidden is not None
+
+    other_page.bring_to_front()
+    events.clear()
+    listener.listener.last_stream = None
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-w6b-hidden",
+                "tab_id": s_hidden.tab_id,
+                "url": f"{fixture_site.site_origin}/watch/trusted-click",
+                "episode_number": 8,
+                "show_tab": False,
+                "refresh": False,
+            }
+        )
+    )
+    _until(
+        lambda: any(
+            k == "switch_status"
+            and d.get("id") == "sw-w6b-hidden"
+            and d.get("status") == "needs_tab"
+            for k, d in events
+        ),
+        seconds=10.0,
+    )
+    active_w6b = worker.evaluate(
+        "() => chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(ts => ts[0]?.id)"
+    )
+    assert active_w6b == other_tab_id
+    expect(panel.locator("#status-text")).to_have_text("Needs you", timeout=5000)
+    expect(panel.locator(".hero__title")).to_have_text("Show the episode tab")
+
+    # Cancel W6b cleanly
+    assert listener.call(
+        listener.listener.send_command({"type": "cancel_load", "id": "sw-w6b-hidden"})
+    )
+    expect(panel.locator("#status-text")).to_have_text("Connected", timeout=5000)
+
+    # 3) User switches to a third tab during bring-to-front -> extension does NOT steal focus back.
+    worker.evaluate("() => chrome.storage.session.set({ testLoadLimitMs: 4000 })")
+    third_page = ctx.new_page()
+    third_page.goto(f"{fixture_site.site_origin}/no-video?third=1")
+    third_tab_id = _tab_id_for_url(ctx, "/no-video?third=1")
+    other_page.bring_to_front()
+    events.clear()
+    listener.listener.last_stream = None
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-user-act",
+                "tab_id": s_hidden.tab_id,
+                "url": f"{fixture_site.site_origin}/watch/trusted-click",
+                "episode_number": 8,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    # Wait until the episode tab is brought to the front with its progress notice
+    expect(hidden_ep.locator("cp-notice")).to_be_visible(timeout=8000)
+    # User switches to third_page while bring-to-front is active -> marks userActed=true
+    third_page.bring_to_front()
+    _until(
+        lambda: (
+            worker.evaluate(
+                "() => chrome.tabs.query({ active: true, lastFocusedWindow: true })"
+                ".then(ts => ts[0]?.id)"
+            )
+            == third_tab_id
+        ),
+        seconds=5.0,
+    )
+    # Now trigger the player in hidden_ep so capture completes -> focus must stay on third_page!
+    hidden_ep.frame_locator("#player").locator("#play-overlay").click()
+    _until(lambda: listener.listener.last_stream is not None, seconds=12.0)
+    active_final = worker.evaluate(
+        "() => chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(ts => ts[0]?.id)"
+    )
+    assert active_final != other_tab_id
+
+
+def test_manual_send_clears_needs_click_and_urlless_non_next_arms_follow_tab(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """FT2.7 regressions (D3, D4) in real Chromium: manual Send from Tab B clears Tab A's
+    needs_click/notice/A2 and prevents late hijack; URL-less non-next load_episode arms
+    followTabState without clicking generic Next."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+    worker = ctx.service_workers[0]
+    worker.evaluate("() => chrome.storage.session.set({ testLoadLimitMs: 1000 })")
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    listener.listener.on_event = lambda k, d: events.append((k, dict(d)))
+
+    # D3: Tab A enters needs_click (A2 + warn <cp-notice>), then Tab B manually sends a stream.
+    tab_a = ctx.new_page()
+    tab_a.goto(f"{fixture_site.site_origin}/watch/starfall-academy/7?audio=dub")
+    btn_a = tab_a.frame_locator("#player").locator("cp-send-btn")
+    expect(btn_a).to_be_visible(timeout=10000)
+    btn_a.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    stream_a = listener.listener.last_stream
+    assert stream_a is not None
+
+    listener.listener.last_stream = None
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-d3-click",
+                "tab_id": stream_a.tab_id,
+                "url": f"{fixture_site.site_origin}/watch/trusted-click",
+                "episode_number": 8,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    _until(
+        lambda: any(
+            k == "switch_status"
+            and d.get("id") == "sw-d3-click"
+            and d.get("status") == "needs_click"
+            for k, d in events
+        ),
+        seconds=10.0,
+    )
+    expect(tab_a.locator("cp-notice")).to_be_visible(timeout=5000)
+    expect(panel.locator("#status-text")).to_have_text("Needs you", timeout=5000)
+
+    tab_b = ctx.new_page()
+    tab_b.goto(f"{fixture_site.site_origin}/watch/plain")
+    btn_b = tab_b.locator("cp-send-btn")
+    expect(btn_b).to_be_visible(timeout=10000)
+    btn_b.click()
+    _until(lambda: listener.listener.last_stream is not None, seconds=10.0)
+    stream_b = listener.listener.last_stream
+    assert stream_b is not None and stream_b.master_url.endswith("/media/plain.mp4")
+
+    # Panel must leave A2 ("Needs you"), badge must clear "!", and Tab A's <cp-notice> removed.
+    expect(panel.locator("#status-text")).to_have_text("Connected", timeout=5000)
+    expect(tab_a.locator("cp-notice")).to_have_count(0, timeout=5000)
+    badge_after = worker.evaluate("() => chrome.action.getBadgeText({})")
+    assert badge_after != "!", f"unexpected warn badge after manual send: {badge_after!r}"
+
+    # A later click in Tab A must NOT hijack Tab B's stream.
+    tab_a.frame_locator("#player").locator("#play-overlay").click()
+    tab_a.wait_for_timeout(1200)
+    assert listener.listener.last_stream is not None
+    assert listener.listener.last_stream.master_url.endswith("/media/plain.mp4")
+
+    # D4a: URL-less non-next load_episode (no url, no next_control) on /watch/no-next-control
+    # emits needs_pick AND arms followTabState so manual start auto-sends.
+    events.clear()
+    listener.listener.last_stream = None
+    page_pick = ctx.new_page()
+    page_pick.goto(f"{fixture_site.site_origin}/watch/no-next-control")
+    btn_pick = page_pick.frame_locator("#player").locator("cp-send-btn")
+    expect(btn_pick).to_be_visible(timeout=10000)
+    btn_pick.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    p1 = listener.listener.last_stream
+    assert p1 is not None
+
+    listener.listener.last_stream = None
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-d4-non-next",
+                "tab_id": p1.tab_id,
+                "episode_number": 3,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    _until(
+        lambda: any(
+            k == "switch_status"
+            and d.get("id") == "sw-d4-non-next"
+            and d.get("status") == "needs_pick"
+            for k, d in events
+        ),
+        seconds=8.0,
+    )
+    page_pick.locator("#manual-ep2").click()
+    _until(lambda: listener.listener.last_stream is not None, seconds=12.0)
+    p2 = listener.listener.last_stream
+    assert p2 is not None and p2.master_url.endswith("/media/plain.mp4")
+
+    # D4b: On /watch/next-control, non-next load_episode (next_control omitted) for episode 3
+    # must NOT click generic "Next episode"; it must emit needs_pick and arm followTabState.
+    events.clear()
+    listener.listener.last_stream = None
+    page_next = ctx.new_page()
+    page_next.goto(f"{fixture_site.site_origin}/watch/next-control")
+    btn_next = page_next.frame_locator("#player").locator("cp-send-btn")
+    expect(btn_next).to_be_visible(timeout=10000)
+    btn_next.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    n1 = listener.listener.last_stream
+    assert n1 is not None
+
+    listener.listener.last_stream = None
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-d4-no-generic-next",
+                "tab_id": n1.tab_id,
+                "episode_number": 3,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    _until(
+        lambda: any(
+            k == "switch_status"
+            and d.get("id") == "sw-d4-no-generic-next"
+            and d.get("status") == "needs_pick"
+            for k, d in events
+        ),
+        seconds=8.0,
+    )
+    assert listener.listener.last_stream is None
+    # Clicking #next-ep manually now auto-sends via armed followTabState
+    page_next.locator("#next-ep").click()
+    _until(lambda: listener.listener.last_stream is not None, seconds=12.0)
+    n2 = listener.listener.last_stream
+    assert n2 is not None and n2.master_url.endswith("/media/plain.mp4")
+
+    # D4c: Bare load_episode (no url, no next_control, no episode_number/episode_label) also
+    # emits needs_pick and arms followTabState on the existing tab.
+    events.clear()
+    listener.listener.last_stream = None
+    page_bare = ctx.new_page()
+    page_bare.goto(f"{fixture_site.site_origin}/watch/no-next-control")
+    btn_bare = page_bare.frame_locator("#player").locator("cp-send-btn")
+    expect(btn_bare).to_be_visible(timeout=10000)
+    btn_bare.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    b1 = listener.listener.last_stream
+    assert b1 is not None
+
+    listener.listener.last_stream = None
+    assert listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-d4-bare",
+                "tab_id": b1.tab_id,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    _until(
+        lambda: any(
+            k == "switch_status" and d.get("id") == "sw-d4-bare" and d.get("status") == "needs_pick"
+            for k, d in events
+        ),
+        seconds=8.0,
+    )
+    page_bare.locator("#manual-ep2").click()
+    _until(lambda: listener.listener.last_stream is not None, seconds=12.0)
+    b2 = listener.listener.last_stream
+    assert b2 is not None and b2.master_url.endswith("/media/plain.mp4")

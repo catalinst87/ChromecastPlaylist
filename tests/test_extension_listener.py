@@ -1809,3 +1809,49 @@ async def test_listener_async_on_stream_hook_and_stop_clears_last_stream_and_siz
     finally:
         await lst.stop()
     assert lst.last_stream is None
+
+
+async def test_listener_switch_events_and_status_opt_in(http: aiohttp.ClientSession) -> None:
+    """FT2.7: switch_progress/switch_status validation and status_updates opt-in."""
+    lst = ExtensionListener(0)
+    await lst.start()
+    try:
+        ws, token = await pair(http, lst)
+        # Default pairing did not opt in to status_updates
+        assert not lst.wants_status
+        assert await lst.send_status({"type": "tv_status", "phase": "playing"}) is False
+
+        events: list[tuple[str, dict[str, object]]] = []
+        lst.on_event = lambda kind, data: events.append((kind, dict(data)))
+
+        await send(ws, "switch_progress", id="sw-1", step="opened")
+        await send(ws, "switch_progress", id="sw-1", step="capturing")
+        await send(ws, "switch_status", id="sw-1", status="needs_click")
+        await send(ws, "switch_status", id="sw-1", status="failed", code="webstream_no_stream")
+        # Ping round-trip ensures all earlier frames were processed
+        await send(ws, "ping")
+        assert (await recv(ws))["type"] == "pong"
+        assert [(k, d.get("step") or d.get("status")) for k, d in events] == [
+            ("switch_progress", "opened"),
+            ("switch_progress", "capturing"),
+            ("switch_status", "needs_click"),
+            ("switch_status", "failed"),
+        ]
+
+        # Reconnect with status_updates=True -> wants_status becomes True and receives tv_status
+        await ws.close()
+        ws2 = await connect(http, lst)
+        await send(ws2, "hello", token=token, enabled=True, status_updates=True)
+        assert (await recv(ws2))["type"] == "welcome"
+        assert lst.wants_status is True
+        assert await lst.send_status({"type": "tv_status", "phase": "switching"}) is True
+        st = await recv(ws2)
+        assert st == {"v": 1, "type": "tv_status", "phase": "switching"}
+
+        # Bad step or non-string code closes with 4000 (webstream_message_invalid)
+        await send(ws2, "switch_status", id="sw-1", status="failed", code=123)
+        err = await recv(ws2)
+        assert err["type"] == "error" and err["code"] == "webstream_message_invalid"
+        assert await closed(ws2) == ext.CLOSE_ERROR
+    finally:
+        await lst.stop()

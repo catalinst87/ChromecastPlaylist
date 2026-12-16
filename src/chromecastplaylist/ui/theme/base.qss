@@ -265,6 +265,10 @@ QFrame#WsNotice { background: $surface_raised; border: 1px solid $border_subtle;
 QFrame#WsNotice QLabel { background: transparent; }
 QFrame#WsNotice[tone="progress"] { border-left: 3px solid $accent_border; }
 QFrame#WsNotice[tone="warn"] { border-left: 3px solid $warn; }
+QFrame[wsStepLine="open"] { background: $border_subtle; min-height: 2px; max-height: 2px;
+    min-width: 28px; max-width: 28px; border: none; }
+QFrame[wsStepLine="done"] { background: $ok; min-height: 2px; max-height: 2px;
+    min-width: 28px; max-width: 28px; border: none; }
 QFrame#WsDivider { background: $border_subtle; max-height: 1px; min-height: 1px; border: none; }
 QProgressBar#WsResumeBar { background: $track; border: none; border-radius: 2px;
     min-height: 4px; max-height: 4px; }

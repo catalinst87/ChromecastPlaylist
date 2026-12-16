@@ -139,8 +139,32 @@ function mediaBlock(info, { noPoster = false } = {}) {
   );
 }
 
-function tvStrip(sent) {
+function formatTime(secs) {
+  if (typeof secs !== "number" || !Number.isFinite(secs) || secs < 0) return "0:00";
+  const total = Math.floor(secs);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const rem = total % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(rem)}` : `${mins}:${pad(rem)}`;
+}
+
+function tvStateLine(tv) {
+  if (!tv) return { dot: "dot--ok", text: "Waiting in the app" };
+  const dev = tv.device || "TV";
+  if (tv.phase === "playing") {
+    if (tv.player_state === "paused") return { dot: "dot--warn", text: `Paused on ${dev}` };
+    const pos = typeof tv.position === "number" && tv.position > 0 ? ` · ${formatTime(tv.position)}` : "";
+    return { dot: "dot--ok", text: `Playing on ${dev}${pos}` };
+  }
+  if (tv.phase === "loading") return { dot: "dot--ok", text: `Starting on ${dev}...` };
+  if (tv.phase === "needs_click" || tv.phase === "needs_tab") return { dot: "dot--warn", text: `Ended on ${dev}` };
+  return { dot: "dot--ok", text: "Waiting in the app" };
+}
+
+function tvStrip(sent, tv) {
   if (!sent) return null;
+  const status = tvStateLine(tv);
   const jump = !sent.tabClosed
     ? h(
         "button",
@@ -165,11 +189,33 @@ function tvStrip(sent) {
       h(
         "p",
         { class: "tv__state" },
-        h("span", { class: "dot dot--ok", "aria-hidden": "true" }),
-        "Waiting in the app",
+        h("span", { class: `dot ${status.dot}`, "aria-hidden": "true" }),
+        status.text,
       ),
     ),
     jump,
+  );
+}
+
+function progressSteps(step) {
+  const order = { opened: 0, capturing: 1, starting: 2 };
+  const active = order[step] ?? 0;
+  const labels = ["Open page", "Get stream", "Start on TV"];
+  return h(
+    "ol",
+    { class: "steps", "aria-label": "Progress" },
+    ...labels.map((label, idx) => {
+      const s = idx < active ? "done" : idx === active ? "now" : "todo";
+      const mark =
+        s === "done"
+          ? h("span", { class: "steps__mark", "aria-hidden": "true" }, svgIcon("check"))
+          : s === "now"
+            ? h("span", { class: "steps__mark", "aria-hidden": "true" }, h("span", { class: "spinner" }))
+            : h("span", { class: "steps__mark", "aria-hidden": "true" });
+      const attrs = { "data-s": s };
+      if (s === "now") attrs["aria-current"] = "step";
+      return h("li", attrs, mark, h("span", {}, label));
+    }),
   );
 }
 
@@ -260,6 +306,85 @@ function view(state) {
   }
 
   const keys = state.shortcut || "Alt+Shift+Y";
+  const tv = state.tv;
+  const loading = state.loading;
+
+  // A2: Needs you (press play in the series tab or show hidden episode tab)
+  const needsClick = Boolean(loading?.needsClick || tv?.phase === "needs_click");
+  const needsTab = Boolean(loading?.needsTab || tv?.phase === "needs_tab");
+  if (needsClick || needsTab) {
+    const epNum = loading?.episodeNumber ?? tv?.target_episode;
+    const epTabId = loading?.tabId ?? tv?.tab_id ?? state.sent?.tabId;
+    const title = needsClick
+      ? epNum != null
+        ? `Press play on episode ${epNum}`
+        : "Press play in your browser"
+      : "Show the episode tab";
+    const body = needsClick
+      ? "Its player waits for a click. Casting continues as soon as the video starts."
+      : "The episode is loading in a background tab. Show it so the player can start.";
+    return {
+      dot: "dot--warn",
+      word: "Needs you",
+      nodes: [
+        h(
+          "div",
+          { class: "hero hero--warn", role: "alert" },
+          h(
+            "div",
+            { class: "hero__top" },
+            h("span", { class: "tile tile--warn" }, svgIcon(needsClick ? "mouse-pointer-click" : "app-window")),
+            h("div", {}, h("p", { class: "hero__title" }, title), h("p", { class: "hero__text" }, body)),
+          ),
+          epTabId != null
+            ? button("Go to the episode tab", () => send({ cmd: "focus_tab", tabId: epTabId }), {
+                primary: true,
+                id: "primary",
+              })
+            : null,
+          button("Cancel", () => send({ cmd: "cancel_load" })),
+        ),
+        tvStrip(state.sent, tv),
+      ].filter(Boolean),
+    };
+  }
+
+  // A1: Loading next episode (3-step progress)
+  if (loading || tv?.phase === "switching") {
+    const step = loading?.step || tv?.switch_step || "opened";
+    const epNum = loading?.episodeNumber ?? tv?.target_episode;
+    const epTitle = loading?.episodeTitle || null;
+    const showTab = loading ? loading.showTab : tv?.show_tab !== false;
+    const targetInfo = state.sent
+      ? {
+          ...state.sent,
+          metadata: {
+            ...state.sent.metadata,
+            episode: epNum ?? state.sent.metadata?.episode ?? null,
+            episode_title: epTitle ?? state.sent.metadata?.episode_title ?? null,
+          },
+        }
+      : null;
+    return {
+      dot: "dot--ok",
+      word: "Connected",
+      nodes: [
+        h(
+          "div",
+          { class: "hero" },
+          h("p", { class: "eyebrow" }, "Next episode"),
+          targetInfo ? mediaBlock(targetInfo) : null,
+          progressSteps(step),
+          h(
+            "p",
+            { class: "hero__text" },
+            showTab ? "The episode tab shows for a moment, then you go back to your tab." : "Keep the episode tab open.",
+          ),
+          button("Cancel", () => send({ cmd: "cancel_load" }), { id: "primary" }),
+        ),
+      ],
+    };
+  }
 
   // A3: Can't send this tab (DRM or browser-only host)
   if (tabInfo && (tabInfo.hasDrm || tabInfo.browserOnly)) {
@@ -285,7 +410,7 @@ function view(state) {
             ),
           ),
         ),
-        tvStrip(state.sent),
+        tvStrip(state.sent, tv),
       ].filter(Boolean),
     };
   }
@@ -295,6 +420,28 @@ function view(state) {
     tabInfo && state.sent && state.sent.tabId === tabInfo.tabId && state.sent.pageUrl === tabInfo.pageUrl,
   );
   if (isSentTab && state.sent) {
+    const st = tvStateLine(tv);
+    const hasProg = tv && typeof tv.duration === "number" && tv.duration > 0 && typeof tv.position === "number";
+    const progBar = hasProg ? h("div", { class: "prog__bar" }) : null;
+    if (progBar) progBar.style.setProperty("--p", String(Math.min(Math.max(tv.position / tv.duration, 0), 1)));
+    const nextRow = tv?.up_next
+      ? h(
+          "div",
+          { class: "next" },
+          svgIcon("skip-forward"),
+          "Up next ",
+          h(
+            "b",
+            {},
+            tv.up_next.number != null && tv.up_next.title
+              ? `Episode ${tv.up_next.number} · ${tv.up_next.title}`
+              : tv.up_next.number != null
+                ? `Episode ${tv.up_next.number}`
+                : tv.up_next.title || "",
+          ),
+          h("span", { class: "next__auto" }, tv.auto_next !== false ? "Auto" : "Off"),
+        )
+      : null;
     return {
       dot: "dot--ok",
       word: "Connected",
@@ -302,8 +449,17 @@ function view(state) {
         h(
           "div",
           { class: "hero" },
-          h("p", { class: "eyebrow" }, h("span", { class: "dot dot--ok", "aria-hidden": "true" }), "Waiting in the app"),
+          h("p", { class: "eyebrow" }, h("span", { class: `dot ${st.dot}`, "aria-hidden": "true" }), st.text.split(" · ")[0]),
           mediaBlock(tabInfo),
+          hasProg
+            ? h(
+                "div",
+                { class: "prog" },
+                progBar,
+                h("div", { class: "prog__meta" }, h("span", {}, formatTime(tv.position)), h("span", {}, formatTime(tv.duration))),
+              )
+            : null,
+          nextRow,
           errorLine(sendError),
         ),
         h(
@@ -347,7 +503,7 @@ function view(state) {
             h("span", { class: "kbd" }, keys),
           ),
         ),
-        tvStrip(state.sent),
+        tvStrip(state.sent, tv),
       ].filter(Boolean),
     };
   }
@@ -373,7 +529,7 @@ function view(state) {
             ),
           ),
         ),
-        tvStrip(state.sent),
+        tvStrip(state.sent, tv),
       ].filter(Boolean),
     };
   }

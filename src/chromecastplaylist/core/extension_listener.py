@@ -93,19 +93,26 @@ _SCHEMA: Final[Mapping[str, Mapping[str, _Rule]]] = {
     "ping": {},
     "unpair": {},
     "stream": {"id": 64},  # deep field validation runs in core.webstream.parse_stream_message
+    "switch_progress": {"id": 64, "step": ("opened", "capturing", "starting")},
+    "switch_status": {
+        "id": 64,
+        "status": ("needs_click", "needs_tab", "needs_pick", "cancelled", "failed"),
+    },
 }
 
 
 class _Stage(enum.Enum):
     NEW = enum.auto()  # nothing received yet: hello or pair_request
     PAIRING = enum.auto()  # waiting for the user's answer: pair_cancel, ping
-    PAIRED = enum.auto()  # the paired extension: state, ping, unpair, stream
+    PAIRED = enum.auto()  # the paired extension: state, ping, unpair, stream, switch_*
 
 
 _ALLOWED: Final[Mapping[_Stage, frozenset[str]]] = {
     _Stage.NEW: frozenset({"hello", "pair_request"}),
     _Stage.PAIRING: frozenset({"pair_cancel", "ping"}),  # ping keeps its service worker awake
-    _Stage.PAIRED: frozenset({"state", "ping", "unpair", "stream"}),
+    _Stage.PAIRED: frozenset(
+        {"state", "ping", "unpair", "stream", "switch_progress", "switch_status"}
+    ),
 }
 
 
@@ -242,6 +249,7 @@ class _Conn:
         self.close_with: Callable[[], Awaitable[object]] | None = None
         self.kick = asyncio.Event()
         self.done = asyncio.Event()  # the handler has returned
+        self.wants_status = False  # opt-in for tv_status pushes (FT2.7 panel E2/TV strip/A1/A2)
         self._tokens = RATE_BURST
         self._at = now
 
@@ -264,6 +272,7 @@ class _Pending:
 
 SavePairing = Callable[[Pairing | None], Awaitable[None]]
 StreamHandler = Callable[[CapturedStream], Awaitable[str | None] | str | None]
+EventHandler = Callable[[str, Mapping[str, object]], None]
 
 
 async def _no_save(_pairing: Pairing | None) -> None:
@@ -297,6 +306,7 @@ class ExtensionListener:
         self.last_stream: CapturedStream | None = None  # in memory only; cleared on stop/disconnect
         self.watcher: Callable[[ExtensionState], None] | None = None
         self.on_stream: StreamHandler | None = None
+        self.on_event: EventHandler | None = None
 
     @property
     def port(self) -> int | None:
@@ -396,6 +406,20 @@ class ExtensionListener:
         await self._send(conn, message)
         return True
 
+    @property
+    def wants_status(self) -> bool:
+        """True when the active paired socket opted into ``tv_status`` updates."""
+        conn = self._active
+        return conn is not None and not conn.ws.closed and self._enabled and conn.wants_status
+
+    async def send_status(self, message: dict[str, object]) -> bool:
+        """Push a ``tv_status`` update only when the paired extension opted in."""
+        conn = self._active
+        if conn is None or conn.ws.closed or not self._enabled or not conn.wants_status:
+            return False
+        await self._send(conn, message)
+        return True
+
     # ---- the socket -------------------------------------------------------------------------
 
     async def _socket(self, request: web.Request) -> web.StreamResponse:
@@ -447,8 +471,10 @@ class ExtensionListener:
     async def _handle(self, conn: _Conn, kind: str, data: Mapping[str, object]) -> None:
         match kind:
             case "hello":
+                conn.wants_status = data.get("status_updates") is True
                 await self._hello(conn, str(data["token"]), data["enabled"] is True)
             case "pair_request":
+                conn.wants_status = data.get("status_updates") is True
                 await self._pair_request(conn, str(data["browser"]))
             case "pair_cancel":
                 self._end_request(None)
@@ -461,6 +487,16 @@ class ExtensionListener:
                 await self.disconnect()
             case "stream":
                 await self._stream(conn, data)
+            case "switch_progress" | "switch_status":
+                if kind == "switch_status" and "code" in data:
+                    raw_code = data["code"]
+                    if raw_code is not None and (
+                        not isinstance(raw_code, str) or len(raw_code) > 64
+                    ):
+                        raise WebStreamMessageInvalidError("switch_status.code")
+                handler = self.on_event
+                if handler is not None:
+                    handler(kind, data)
 
     async def _stream(self, conn: _Conn, data: Mapping[str, object]) -> None:
         """Accept one captured stream (FT2.4) or answer with a refusal code without closing."""

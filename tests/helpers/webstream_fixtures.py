@@ -137,6 +137,9 @@ class FixtureSite:
         site_app.router.add_get("/watch/same-path-flood", self._same_path_flood_page)
         site_app.router.add_get("/watch/ct-only-near-max", self._ct_only_near_max_page)
         site_app.router.add_get("/watch/many-tracks", self._many_tracks_page)
+        site_app.router.add_get("/watch/trusted-click", self._trusted_click_page)
+        site_app.router.add_get("/watch/next-control", self._next_control_page)
+        site_app.router.add_get("/watch/no-next-control", self._no_next_control_page)
         site_app.router.add_get("/stream/no-ext-master", self._serve_no_ext_master)
         site_app.router.add_get("/stream/no-ext-media", self._serve_no_ext_media)
         site_app.router.add_get("/beacon", self._serve_beacon)
@@ -151,6 +154,7 @@ class FixtureSite:
         player_app.router.add_get("/player/same-path-flood", self._player_same_path_flood)
         player_app.router.add_get("/media/same-path.m3u8", self._serve_same_path_master)
         player_app.router.add_get("/player/plain", self._player_plain)
+        player_app.router.add_get("/player/trusted", self._player_trusted)
         player_app.router.add_get("/player/drm-hls", self._player_drm_hls)
         player_app.router.add_get("/media/{path:.+}", self._serve_media)
         player_app.router.add_get("/minihls.js", self._serve_minihls)
@@ -865,6 +869,92 @@ class FixtureSite:
     hls.load();
     hls.attach();
     v.play().catch(() => {{}});
+  </script>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _trusted_click_page(self, _request: web.Request) -> web.Response:
+        # Episode page whose player requires a real (isTrusted) click before loading any stream.
+        html = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Starfall Academy - Episode 8</title></head>
+<body>
+  <main>
+    <h1>Starfall Academy</h1>
+    <iframe id="player" src="{self.player_origin}/player/trusted"
+            width="640" height="360" allow="autoplay"></iframe>
+  </main>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _player_trusted(self, _request: web.Request) -> web.Response:
+        html = """<!doctype html>
+<html>
+<body style="margin:0;background:#000;position:relative">
+  <video id="v" width="640" height="360" muted playsinline controls></video>
+  <button id="play-overlay" type="button" aria-label="Play video"
+          style="position:absolute;inset:0;width:100%;height:100%;background:rgba(0,0,0,0.6);color:#fff;font-size:24px;border:0;cursor:pointer">
+    Play
+  </button>
+  <script src="/minihls.js"></script>
+  <script>
+    const btn = document.getElementById("play-overlay");
+    const v = document.getElementById("v");
+    btn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      btn.style.display = "none";
+      const hls = new MiniHls(v, "/media/main/master.m3u8");
+      hls.load();
+      hls.attach();
+      v.play().catch(() => {});
+    });
+  </script>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _next_control_page(self, _request: web.Request) -> web.Response:
+        # Buttons-only page (no episode URLs) with a U-NEXT brand decoy and a real Next button.
+        html = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Button Show - Episode 1</title></head>
+<body>
+  <main>
+    <h1>Button Show</h1>
+    <iframe id="player" src="{self.player_origin}/player/hls"
+            width="640" height="360" allow="autoplay"></iframe>
+    <a id="brand-decoy" href="/no-video">U-NEXT</a>
+    <button id="next-ep" type="button">Next episode</button>
+  </main>
+  <script>
+    document.getElementById("next-ep").addEventListener("click", () => {{
+      document.title = "Button Show - Episode 2";
+      document.getElementById("player").src = "{self.player_origin}/player/plain";
+    }});
+  </script>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _no_next_control_page(self, _request: web.Request) -> web.Response:
+        # Buttons-only page with NO Next control (triggers W7 needs_pick + follow-tab auto-send).
+        html = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Manual Show - Episode 1</title></head>
+<body>
+  <main>
+    <h1>Manual Show</h1>
+    <iframe id="player" src="{self.player_origin}/player/hls"
+            width="640" height="360" allow="autoplay"></iframe>
+    <button id="manual-ep2" type="button">Open part two</button>
+  </main>
+  <script>
+    document.getElementById("manual-ep2").addEventListener("click", () => {{
+      document.title = "Manual Show - Episode 2";
+      document.getElementById("player").src = "{self.player_origin}/player/plain";
+    }});
   </script>
 </body>
 </html>"""

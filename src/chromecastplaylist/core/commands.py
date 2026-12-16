@@ -476,6 +476,7 @@ class UpdateSettings(Command):
     subtitle_style: SubtitleStyle | None = None  # the whole style (M5.6.6)
     web_stream_autostart: bool | None = None
     web_stream_auto_next: bool | None = None
+    web_stream_show_tab: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,6 +530,25 @@ class CancelWebStreamWait(Command):
     TYPE: ClassVar[str] = "cancel_web_stream_wait"
 
 
+@dataclass(frozen=True, slots=True)
+class PlayWebEpisode(Command):
+    """Switch to episode ``index`` (0-based in ``WebStreamState.episodes``) (FT2.7)."""
+
+    TYPE: ClassVar[str] = "play_web_episode"
+    index: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.index, bool) or not isinstance(self.index, int) or self.index < 0:
+            raise InvalidDataError("play_web_episode.index: expected a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
+class ShowEpisodeTab(Command):
+    """Ask the browser extension to bring the series tab to the front (FT2.7, desktop W5/W6b)."""
+
+    TYPE: ClassVar[str] = "show_episode_tab"
+
+
 COMMAND_TYPES: tuple[type[Command], ...] = (
     Play,
     Pause,
@@ -571,6 +591,8 @@ COMMAND_TYPES: tuple[type[Command], ...] = (
     PlayWebStream,
     ClearWebStream,
     CancelWebStreamWait,
+    PlayWebEpisode,
+    ShowEpisodeTab,
 )
 COMMANDS: dict[str, type[Command]] = build_registry(COMMAND_TYPES)
 

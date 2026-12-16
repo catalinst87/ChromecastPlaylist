@@ -195,6 +195,9 @@ COMMAND_SAMPLES: list[c.Command] = [
     c.CancelPendingShutdown(),
     c.PlayWebStream(),
     c.PlayWebStream(resume=False),
+    c.PlayWebEpisode(0),
+    c.PlayWebEpisode(7),
+    c.ShowEpisodeTab(),
     c.ClearWebStream(),
     c.CancelWebStreamWait(),
 ]
@@ -1005,8 +1008,9 @@ def test_wire_tags_are_stable() -> None:
             "add_external_subtitle "
             # M11.21.3 host computer shutdown
             "power_off_now set_shutdown_after_current cancel_pending_shutdown "
-            # FT2.6 web stream playback
-            "play_web_stream clear_web_stream cancel_web_stream_wait"
+            # FT2.6-FT2.7 web stream playback & episode switching
+            "play_web_stream play_web_episode show_episode_tab "
+            "clear_web_stream cancel_web_stream_wait"
         )
     )
     assert sorted(e.EVENTS) == sorted(

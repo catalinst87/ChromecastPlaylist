@@ -26,6 +26,8 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleEvent,
     QColor,
     QFont,
     QFontMetrics,
@@ -67,7 +69,9 @@ from PySide6.QtWidgets import (
 from chromecastplaylist.core.commands import (
     CancelWebStreamWait,
     ClearWebStream,
+    PlayWebEpisode,
     PlayWebStream,
+    ShowEpisodeTab,
     UpdateSettings,
 )
 from chromecastplaylist.core.events import (
@@ -75,6 +79,7 @@ from chromecastplaylist.core.events import (
     PlaybackSource,
     PlayerState,
     Snapshot,
+    SwitchStep,
     WebStreamEpisode,
     WebStreamExtension,
     WebStreamPhase,
@@ -748,6 +753,7 @@ class WebEpisodeDelegate(QStyledItemDelegate):
 class WebEpisodeList(QListView):
     """Keyboard- and context-menu-enabled episode list."""
 
+    episodeActivated = Signal(int)
     episodeMenuRequested = Signal(int, QPoint)
 
     def __init__(self, model: WebEpisodeModel, parent: QWidget | None = None) -> None:
@@ -761,6 +767,7 @@ class WebEpisodeList(QListView):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._on_context_menu)
+        self.doubleClicked.connect(self._on_double_clicked)
         self._spinner = QTimer(self, interval=_SPINNER_MS)
         self._spinner.timeout.connect(self._tick)
 
@@ -791,12 +798,22 @@ class WebEpisodeList(QListView):
         self.row_delegate.spinner_step = (self.row_delegate.spinner_step + 1) % _SPINNER_FRAMES
         self.viewport().update()
 
+    def _on_double_clicked(self, idx: QModelIndex) -> None:
+        if idx.isValid():
+            self.episodeActivated.emit(idx.row())
+
     def _on_context_menu(self, pos: QPoint) -> None:
         idx = self.indexAt(pos)
         if idx.isValid():
             self.episodeMenuRequested.emit(idx.row(), self.viewport().mapToGlobal(pos))
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            idx = self.currentIndex()
+            if idx.isValid():
+                self.episodeActivated.emit(idx.row())
+                event.accept()
+                return
         if event.key() == Qt.Key.Key_Menu:
             idx = self.currentIndex()
             if idx.isValid():
@@ -1174,6 +1191,39 @@ class WebStreamView(QWidget):
         self.notice_body = QLabel()
         self.notice_body.setProperty("role", "secondary")
         self.notice_body.setWordWrap(True)
+
+        # W4 3-step horizontal progress indicator (design 4.3, 4.4)
+        self.steps_widget = QWidget()
+        self.steps_widget.setAutoFillBackground(False)
+        steps_lay = QHBoxLayout(self.steps_widget)
+        steps_lay.setContentsMargins(0, 2, 0, 2)
+        steps_lay.setSpacing(SPACING["s2"])
+        self._switch_step_icons: list[QLabel] = []
+        self._switch_step_labels: list[QLabel] = []
+        self._switch_step_lines: list[QFrame] = []
+        for idx, step_text in enumerate((_tr("Open page"), _tr("Get stream"), _tr("Start on TV"))):
+            if idx > 0:
+                line = QFrame()
+                line.setProperty("wsStepLine", "open")
+                self._switch_step_lines.append(line)
+                steps_lay.addWidget(line, 0, Qt.AlignmentFlag.AlignVCenter)
+            step_icon = QLabel()
+            step_icon.setFixedSize(ICON["sm"], ICON["sm"])
+            step_lbl = QLabel(step_text)
+            step_lbl.setProperty("role", "secondary")
+            self._switch_step_icons.append(step_icon)
+            self._switch_step_labels.append(step_lbl)
+            steps_lay.addWidget(step_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+            steps_lay.addWidget(step_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        steps_lay.addStretch(1)
+        self.steps_widget.hide()
+
+        self.show_tab_button = QPushButton(_tr("Show the episode tab"))
+        self.show_tab_button.setProperty("variant", "accent")
+        set_icon(self.show_tab_button, "app-window", "accent-contrast", ICON["sm"])
+        self.show_tab_button.clicked.connect(lambda: self.commandRequested.emit(ShowEpisodeTab()))
+        self.show_tab_button.hide()
+
         self.notice_cancel = QPushButton(_tr("Cancel"))
         self.notice_cancel.clicked.connect(
             lambda: self.commandRequested.emit(CancelWebStreamWait())
@@ -1181,9 +1231,11 @@ class WebStreamView(QWidget):
         notice_acts = QHBoxLayout()
         notice_acts.setContentsMargins(0, 0, 0, 0)
         notice_acts.setSpacing(SPACING["s2"])
+        notice_acts.addWidget(self.show_tab_button)
         notice_acts.addWidget(self.notice_cancel)
         notice_acts.addStretch(1)
         notice_col.addLayout(notice_head)
+        notice_col.addWidget(self.steps_widget)
         notice_col.addWidget(self.notice_body)
         notice_col.addLayout(notice_acts)
         info_col.addWidget(self.notice_box)
@@ -1242,6 +1294,7 @@ class WebStreamView(QWidget):
         self.episode_model = WebEpisodeModel(self)
         self.episode_list = WebEpisodeList(self.episode_model, self)
         self.episode_list.setAccessibleName(_tr("Episodes"))
+        self.episode_list.episodeActivated.connect(self._on_episode_activated)
         self.episode_list.episodeMenuRequested.connect(self._open_episode_menu)
         ep_col.addWidget(self.episode_list, 1)
         active_col.addWidget(self.episodes_box, 1)
@@ -1425,7 +1478,7 @@ class WebStreamView(QWidget):
         self.open_page_button.setEnabled(has_safe_url)
 
         self.stream_title.set_full_text(stream.title or stream.domain)
-        ep_line = format_episode_line(stream)
+        ep_line = self._episode_line_for(ws, stream)
         self.episode_line.setText(ep_line)
         self.episode_line.setVisible(bool(ep_line))
         card_a11y = _tr("Web stream: {title}").format(title=stream.title or stream.domain)
@@ -1527,7 +1580,7 @@ class WebStreamView(QWidget):
             self.status_row_widget.show()
         elif phase in _WAITING_PHASES:
             self.open_page_button.hide()
-            self._render_notice(ws)
+            self._render_notice(s, ws)
             self.notice_box.show()
 
         # Footer (Up next / Last episode / No episode list)
@@ -1565,11 +1618,35 @@ class WebStreamView(QWidget):
                 )
             )
 
-    def _render_notice(self, ws: WebStreamState) -> None:
+    def _episode_line_for(self, ws: WebStreamState, stream: WebStreamSummary) -> str:
+        """During W4-W6 show the target episode on the card's episode line (design 4.3, 4.4)."""
+        if ws.phase in (
+            WebStreamPhase.SWITCHING,
+            WebStreamPhase.NEEDS_CLICK,
+            WebStreamPhase.NEEDS_BROWSER,
+            WebStreamPhase.NEEDS_TAB,
+        ):
+            target = next((ep for ep in ws.episodes if ep.current), None)
+            if target is not None or ws.target_episode is not None:
+                parts: list[str] = []
+                if stream.season is not None:
+                    parts.append(_tr("Season {n}").format(n=stream.season))
+                num = target.number if target is not None else ws.target_episode
+                if num is not None:
+                    parts.append(_tr("Episode {n}").format(n=num))
+                if target is not None and target.title:
+                    parts.append(target.title)
+                if parts:
+                    return " · ".join(parts)
+        return format_episode_line(stream)
+
+    def _render_notice(self, s: Snapshot, ws: WebStreamState) -> None:
         phase = ws.phase
         n = ws.target_episode
         ep_ref = _tr("episode {n}").format(n=n) if n is not None else _tr("the next episode")
         browser = ws.extension.browser or _tr("your browser")
+        show_steps = False
+        show_tab_btn = False
         if phase is WebStreamPhase.SWITCHING:
             tone = "progress"
             glyph = "loader"
@@ -1579,10 +1656,16 @@ class WebStreamView(QWidget):
                 if n is not None
                 else _tr("Loading next episode")
             )
-            body = _tr(
-                "Your browser shows the episode tab for a moment, then goes back to the tab you"
-                " were on."
+            body = (
+                _tr(
+                    "Your browser shows the episode tab for a moment, then goes back to the tab"
+                    " you were on."
+                )
+                if s.settings.web_stream_show_tab
+                else _tr("Keep the episode tab open in your browser.")
             )
+            show_steps = True
+            self._render_switch_steps(ws.switch_step)
         elif phase is WebStreamPhase.NEEDS_CLICK:
             tone = "warn"
             glyph = "mouse-pointer-click"
@@ -1592,6 +1675,7 @@ class WebStreamView(QWidget):
                 "The player for {ep} waits for a click. Casting continues as soon as the video"
                 " starts."
             ).format(ep=ep_ref)
+            show_tab_btn = True
         elif phase is WebStreamPhase.NEEDS_BROWSER:
             tone = "warn"
             glyph = "app-window"
@@ -1609,6 +1693,7 @@ class WebStreamView(QWidget):
                 "The video is loading in a background tab. Its player starts only when the tab is"
                 " shown."
             )
+            show_tab_btn = True
         else:
             tone = "warn"
             glyph = "app-window"
@@ -1619,9 +1704,38 @@ class WebStreamView(QWidget):
             self.notice_box.setProperty("tone", tone)
             self.notice_box.style().unpolish(self.notice_box)
             self.notice_box.style().polish(self.notice_box)
+        self.steps_widget.setVisible(show_steps)
+        self.show_tab_button.setVisible(show_tab_btn)
         set_icon(self.notice_icon, glyph, icon_role, 18)
+        prev_title = self.notice_title.text()
         self.notice_title.setText(title)
         self.notice_body.setText(body)
+        if title != prev_title and self.isVisible():
+            QAccessible.updateAccessibility(
+                QAccessibleEvent(self.notice_title, QAccessible.Event.NameChanged)
+            )
+
+    def _render_switch_steps(self, step: SwitchStep | None) -> None:
+        order = {SwitchStep.OPENED: 0, SwitchStep.CAPTURING: 1, SwitchStep.STARTING: 2}
+        active = order.get(step or SwitchStep.OPENED, 0)
+        for idx, (ico, lbl) in enumerate(
+            zip(self._switch_step_icons, self._switch_step_labels, strict=True)
+        ):
+            if idx < active:
+                set_icon(ico, "circle-check", "ok", ICON["sm"])
+                _set_role(lbl, "secondary")
+            elif idx == active:
+                set_icon(ico, "loader", "accent-text", ICON["sm"])
+                _set_role(lbl, "body-strong")
+            else:
+                set_icon(ico, "dot-hollow", "text-muted", ICON["sm"])
+                _set_role(lbl, "secondary")
+        for idx, line in enumerate(self._switch_step_lines):
+            state = "done" if idx < active else "open"
+            if line.property("wsStepLine") != state:
+                line.setProperty("wsStepLine", state)
+                line.style().unpolish(line)
+                line.style().polish(line)
 
     def _set_chips(self, texts: list[str]) -> None:
         if [chip.text() for chip in self._chips] == texts:
@@ -1668,10 +1782,32 @@ class WebStreamView(QWidget):
     def _on_autoplay_toggled(self, checked: bool) -> None:
         self.commandRequested.emit(UpdateSettings(web_stream_auto_next=checked))
 
+    def _is_playing_episode_row(self, row: int) -> bool:
+        ws = self.snapshot.web_stream
+        if not (0 <= row < len(ws.episodes)):
+            return False
+        return (
+            ws.episodes[row].current
+            and ws.current_source is PlaybackSource.WEB_STREAM
+            and ws.phase in (WebStreamPhase.PLAYING, WebStreamPhase.LOADING)
+        )
+
+    def _on_episode_activated(self, row: int) -> None:
+        ws = self.snapshot.web_stream
+        if self._play_held or not (0 <= row < len(ws.episodes)):
+            return
+        if self._is_playing_episode_row(row):
+            return
+        self.commandRequested.emit(PlayWebEpisode(row))
+
     def _open_episode_menu(self, row: int, global_pos: QPoint) -> None:
         url = self._url_provider(row)
         safe = is_safe_http_url(url)
         menu = StyledMenu(self)
+        act_play = menu.addAction(_tr("Play episode"))
+        set_action_icon(act_play, "play")
+        act_play.setEnabled(not self._play_held and not self._is_playing_episode_row(row))
+        act_play.triggered.connect(lambda: self._on_episode_activated(row))
         act_open = menu.addAction(_tr("Open episode page"))
         set_action_icon(act_open, "external-link")
         act_open.setEnabled(safe)

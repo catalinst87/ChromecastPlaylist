@@ -76,6 +76,7 @@ REFUSED: Final = frozenset(
         c.ImportM3U,
         c.ExportM3U,
         c.AddExternalSubtitle,
+        c.ShowEpisodeTab,
     )
 )
 """Commands a socket may not send (api.md 6, ``no``): paths come only through ``POST /api/load``

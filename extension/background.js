@@ -39,6 +39,10 @@ const SESSION_REQS = 1500;
 const STREAM_ACK_MS = 10000;
 const NO_STREAM_WAIT_MS = 3000;
 const POSTER_WAIT_MS = 1000;
+const NAV_WAIT_MS = 12000;
+const EAGER_CAPTURE_WAIT_MS = 450;
+const LOAD_HARD_LIMIT_MS = 8000;
+const LOAD_POLL_MS = 350;
 const MAX_POSTER_FETCH_BYTES = 2 * 1024 * 1024;
 const MAX_POSTER_OUT_BYTES = 64 * 1024;
 const MAX_FAVICON_FETCH_BYTES = 256 * 1024;
@@ -56,7 +60,9 @@ const state = {
   error: null,
   browser: "",
   shortcut: "Alt+Shift+Y",
-  sent: null, // { tabId, pageUrl, domain, metadata, posterDataUrl, faviconDataUrl, sentAt }
+  sent: null, // { tabId, pageUrl, domain, metadata, posterDataUrl, faviconDataUrl, sentAt, masterUrl, documentId }
+  tv: null, // latest tv_status pushed by the app (FT2.7)
+  loading: null, // { id, tabId, episodeNumber, episodeTitle, step, needsClick, needsTab, showTab }
 };
 const panels = new Set(); // open panel ports
 let socket = null; // the paired connection
@@ -66,6 +72,9 @@ let cancelled = false;
 let iconOff = null;
 let badgeTimer = null;
 let badgeCheckUntil = 0;
+let activeLoad = null; // current load_episode controller (FT2.7)
+let followTabState = null; // { tabId, originMasterUrl, originDocId } during W7 (FT2.7)
+const extensionNavTimes = new Map(); // normalised URL -> number[] timestamps of extension navigations
 
 // Pending stream_ack promises keyed by message id
 let msgSeq = 0;
@@ -180,6 +189,16 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     if (key.startsWith(`${tabId}|`)) assetCache.delete(key);
   }
   if (state.sent?.tabId === tabId) setState({ sent: { ...state.sent, tabClosed: true } });
+  if (followTabState?.tabId === tabId) followTabState = null;
+});
+
+chrome.tabs.onActivated.addListener((info) => {
+  if (activeLoad && activeLoad.fronted && info.tabId !== activeLoad.tabId) {
+    activeLoad.userActed = true;
+  }
+  if (activeLoad && activeLoad.needsTab && info.tabId === activeLoad.tabId) {
+    void triggerTabRevealedCapture(activeLoad);
+  }
 });
 
 chrome.webNavigation.onCommitted.addListener((details) => {
@@ -200,6 +219,14 @@ function statusWord() {
   if (state.pairing) return "Waiting for the app";
   if (!state.paired) return "Not connected";
   if (!state.online) return state.error ? "Not connected" : "Connecting...";
+  if (
+    state.loading?.needsClick ||
+    state.loading?.needsTab ||
+    state.tv?.phase === "needs_click" ||
+    state.tv?.phase === "needs_tab"
+  ) {
+    return "Needs you";
+  }
   return "Connected";
 }
 
@@ -227,7 +254,13 @@ async function updateActionBadgeAndTitle() {
     await chrome.action.setBadgeText({ text: "✓" }).catch(() => {});
     return;
   }
-  if (state.paired && !state.online && state.error) {
+  if (
+    state.loading?.needsClick ||
+    state.loading?.needsTab ||
+    state.tv?.phase === "needs_click" ||
+    state.tv?.phase === "needs_tab" ||
+    (state.paired && !state.online && state.error)
+  ) {
     await chrome.action.setBadgeBackgroundColor({ color: BADGE_WARN_BG }).catch(() => {});
     await chrome.action.setBadgeTextColor({ color: "#ffffff" }).catch(() => {});
     await chrome.action.setBadgeText({ text: "!" }).catch(() => {});
@@ -318,7 +351,7 @@ async function connect() {
     },
   );
   socket = opened;
-  opened.sendWhenOpen("hello", { token, enabled });
+  opened.sendWhenOpen("hello", { token, enabled, status_updates: true });
 }
 
 function onSession(ws, msg) {
@@ -336,11 +369,30 @@ function onSession(ws, msg) {
         message: msg.message ? String(msg.message) : "",
       });
     }
+  } else if (msg.type === "tv_status") {
+    setState({ tv: msg });
+  } else if (msg.type === "load_episode") {
+    void handleLoadEpisode(msg);
+  } else if (msg.type === "show_tab" && typeof msg.tab_id === "number") {
+    void focusSeriesTab(msg.tab_id);
+  } else if (msg.type === "cancel_load") {
+    void cancelActiveLoad(typeof msg.id === "string" ? msg.id : null, false);
+  } else if (msg.type === "follow_tab") {
+    if (msg.active && typeof msg.tab_id === "number") {
+      followTabState = {
+        tabId: msg.tab_id,
+        originMasterUrl: state.sent?.masterUrl || "",
+        originDocId: state.sent?.documentId || "",
+      };
+    } else {
+      followTabState = null;
+    }
   } else if (msg.type === "error") {
     if (msg.code === "webstream_not_connected") {
       void chrome.storage.local.remove("token");
       failPendingAcks("webstream_not_connected");
-      setState({ paired: false, online: false, sent: null, error: state.paired ? errorOf(msg) : null });
+      void cancelActiveLoad(null, false);
+      setState({ paired: false, online: false, sent: null, tv: null, loading: null, error: state.paired ? errorOf(msg) : null });
     } else {
       failPendingAcks(String(msg.code));
       setState({ error: errorOf(msg) });
@@ -394,7 +446,7 @@ function pair() {
     },
   );
   pairSocket = opened;
-  opened.sendWhenOpen("pair_request", { browser: browserName() });
+  opened.sendWhenOpen("pair_request", { browser: browserName(), status_updates: true });
   startKeepalive(opened.ws);
 }
 
@@ -415,13 +467,15 @@ async function disconnect() {
   send(detach(), "unpair");
   stopKeepalive();
   failPendingAcks("webstream_not_connected");
+  await cancelActiveLoad(null, false);
   await chrome.storage.local.remove("token");
-  setState({ paired: false, online: false, sent: null, error: null });
+  setState({ paired: false, online: false, sent: null, tv: null, loading: null, error: null });
 }
 
 async function setEnabled(enabled) {
   await chrome.storage.local.set({ enabled });
   setWatchingRequests(enabled);
+  if (!enabled) await cancelActiveLoad(null, false);
   if (socket) send(socket.ws, "state", { enabled });
   setState({ enabled });
 }
@@ -583,6 +637,22 @@ async function getPageInfo(tabId) {
   return chrome.tabs.sendMessage(tabId, { type: "page_info" }, { frameId: 0 }).catch(() => null);
 }
 
+function recordExtensionNav(url) {
+  if (!url) return;
+  const key = normaliseUrl(url);
+  const times = extensionNavTimes.get(key) || [];
+  times.push(Date.now());
+  if (times.length > 20) times.shift();
+  extensionNavTimes.set(key, times);
+}
+
+function isOnlyExtensionVisit(url, visits, ignore) {
+  const key = normaliseUrl(url, ignore);
+  const ownTimes = extensionNavTimes.get(normaliseUrl(url)) || extensionNavTimes.get(key);
+  if (!ownTimes || !ownTimes.length || !visits.length) return false;
+  return visits.every((v) => ownTimes.some((t) => Math.abs((v.visitTime || 0) - t) <= 6000));
+}
+
 async function applyHistoryMarks(pageUrl, episodes) {
   if (!episodes.length) return episodes;
   const urls = episodes.map((e) => e.url).filter(Boolean);
@@ -605,12 +675,14 @@ async function applyHistoryMarks(pageUrl, episodes) {
   for (const ep of episodes) {
     let opened = false;
     if (ep.url) {
-      if (seen.has(normaliseUrl(ep.url, ignore))) {
+      const norm = normaliseUrl(ep.url, ignore);
+      const hasOwn = extensionNavTimes.has(normaliseUrl(ep.url)) || extensionNavTimes.has(norm);
+      if (seen.has(norm) && !hasOwn) {
         opened = true;
       } else {
         try {
           const visits = await chrome.history.getVisits({ url: ep.url });
-          opened = visits.length > 0;
+          opened = visits.length > 0 && !isOnlyExtensionVisit(ep.url, visits, ignore);
         } catch {
           opened = false;
         }
@@ -756,7 +828,7 @@ function sendStreamAndWait(payload) {
   });
 }
 
-async function captureAndSend(tabId, frameId, documentId, video) {
+async function captureAndSend(tabId, frameId, documentId, video, { fromLoad = false } = {}) {
   if (!state.enabled) return { ok: false, code: "off", message: "" };
   if (video?.drm) {
     const pageInfo = await getPageInfo(tabId);
@@ -843,6 +915,15 @@ async function captureAndSend(tabId, frameId, documentId, video) {
 
   const ack = await sendStreamAndWait(payload);
   if (ack.ok) {
+    if (!fromLoad) {
+      await cancelActiveLoad(null, false);
+      if (
+        state.tv &&
+        (state.tv.phase === "needs_click" || state.tv.phase === "needs_tab" || state.tv.phase === "switching")
+      ) {
+        setState({ tv: { ...state.tv, phase: "ready", target_episode: null, switch_step: null } });
+      }
+    }
     tabRefused.delete(tabId);
     flashSentBadge();
     setState({
@@ -855,6 +936,8 @@ async function captureAndSend(tabId, frameId, documentId, video) {
         posterDataUrl: assets?.posterDataUrl || null,
         faviconDataUrl: assets?.faviconDataUrl || null,
         sentAt: Date.now(),
+        masterUrl: captured.picked.url,
+        documentId: documentId || "",
       },
     });
     return { ok: true };
@@ -939,10 +1022,440 @@ async function probeTab(requestedTabId) {
   };
 }
 
+// ---- FT2.7: Episode switching, bring-to-front, pause/mute & follow-tab --------------------
+
+function noticeProgressText(epNum) {
+  return epNum != null
+    ? `Loading episode ${epNum} for ChromecastPlaylist. You go back to your tab in a moment.`
+    : "Loading the next episode for ChromecastPlaylist. You go back to your tab in a moment.";
+}
+
+function noticeWarnText(epNum) {
+  return epNum != null
+    ? `Press play to continue episode ${epNum} on the TV.`
+    : "Press play to continue the next episode on the TV.";
+}
+
+async function sendToAllFrames(tabId, msg) {
+  const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => []);
+  const results = [];
+  for (const f of frames) {
+    const res = await chrome.tabs.sendMessage(tabId, msg, { frameId: f.frameId }).catch(() => null);
+    results.push({ frameId: f.frameId, documentId: f.documentId || "", res });
+  }
+  return results;
+}
+
+async function pauseAndMuteTab(tabId) {
+  await sendToAllFrames(tabId, { type: "pause_and_mute" });
+}
+
+async function showTabNotice(tabId, text, tone) {
+  await chrome.tabs.sendMessage(tabId, { type: "show_notice", text, tone }, { frameId: 0 }).catch(() => {});
+}
+
+async function hideTabNotice(tabId) {
+  await chrome.tabs.sendMessage(tabId, { type: "hide_notice" }, { frameId: 0 }).catch(() => {});
+}
+
+async function focusSeriesTab(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return;
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  if (win?.state === "minimized") {
+    await chrome.windows.update(tab.windowId, { state: "normal", focused: true }).catch(() => {});
+  } else {
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  }
+  await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+}
+
+async function waitForTabComplete(tabId, timeoutMs = NAV_WAIT_MS) {
+  const current = await chrome.tabs.get(tabId).catch(() => null);
+  if (!current) return;
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpd);
+      resolve();
+    };
+    const onUpd = (id, info) => {
+      if (id === tabId && info.status === "complete") done();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpd);
+  });
+}
+
+async function restorePreviousFocus(load) {
+  if (!load.fronted || load.userActed) return;
+  if (load.prevTabId != null && load.prevTabId !== load.tabId) {
+    await chrome.tabs.update(load.prevTabId, { active: true }).catch(() => {});
+  }
+  if (load.prevWindowId != null) {
+    if (load.prevWindowState === "minimized") {
+      await chrome.windows.update(load.prevWindowId, { state: "minimized" }).catch(() => {});
+    } else if (load.prevWindowId !== load.seriesWindowId) {
+      await chrome.windows.update(load.prevWindowId, { focused: true }).catch(() => {});
+    }
+  }
+}
+
+async function tryCaptureAnyFrame(tabId, { requireDifferentFrom = null, elapsedMs = 0 } = {}) {
+  const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => []);
+  const withVideo = [];
+  const withoutVideo = [];
+  for (const f of frames) {
+    const res = await chrome.tabs.sendMessage(tabId, { type: "videos" }, { frameId: f.frameId }).catch(() => null);
+    const vids = res?.videos || [];
+    if (vids.length) {
+      for (const v of vids) {
+        withVideo.push({ frameId: f.frameId, documentId: f.documentId || "", video: v, area: v.w * v.h });
+      }
+    } else {
+      withoutVideo.push({ frameId: f.frameId, documentId: f.documentId || "", video: null, area: 0 });
+    }
+  }
+  // Prefer the largest visible video (main player over small ad decoys, design 3.5 / spike Q2).
+  withVideo.sort((a, b) => b.area - a.area);
+  const largestArea = withVideo.length ? withVideo[0].area : 0;
+  const candidates = [...withVideo, ...withoutVideo];
+  for (const c of candidates) {
+    // While the main player is still loading (first 3 s), do not grab a much smaller decoy video.
+    if (largestArea > 0 && c.area < largestArea * 0.5 && elapsedMs < 3000) continue;
+    const cap = await inspectFrameOnce(tabId, c.frameId, c.documentId, c.video);
+    if (!cap) continue;
+    if (cap.drm) return { drm: true, frame: c };
+    if (
+      requireDifferentFrom &&
+      cap.picked.url === requireDifferentFrom.masterUrl &&
+      (!c.documentId || c.documentId === requireDifferentFrom.documentId)
+    ) {
+      continue;
+    }
+    return { drm: false, captured: cap, frame: c };
+  }
+  return null;
+}
+
+async function finishLoadCapture(load, found) {
+  if (load.cancelled || activeLoad !== load) return false;
+  if (found.drm) {
+    await hideTabNotice(load.tabId);
+    await restorePreviousFocus(load);
+    if (socket && load.id && !load.refresh) {
+      send(socket.ws, "switch_status", { id: load.id, status: "failed", code: "webstream_protected" });
+    }
+    if (activeLoad === load) {
+      activeLoad = null;
+      setState({ loading: null });
+    }
+    return true;
+  }
+  await pauseAndMuteTab(load.tabId);
+  await hideTabNotice(load.tabId);
+  if (socket && load.id && !load.refresh) {
+    send(socket.ws, "switch_progress", { id: load.id, step: "starting" });
+  }
+  setState({
+    loading: state.loading ? { ...state.loading, step: "starting", needsClick: false, needsTab: false } : null,
+  });
+
+  const { frame } = found;
+  const result = await captureAndSend(load.tabId, frame.frameId, frame.documentId, frame.video, { fromLoad: true });
+  await pauseAndMuteTab(load.tabId);
+  await restorePreviousFocus(load);
+  if (activeLoad === load) {
+    activeLoad = null;
+    setState({ loading: null });
+  }
+  if (!result.ok && socket && load.id && !load.refresh) {
+    send(socket.ws, "switch_status", {
+      id: load.id,
+      status: "failed",
+      code: result.code || "webstream_no_stream",
+    });
+  }
+  return true;
+}
+
+async function cancelActiveLoad(id, notifyApp) {
+  const load = activeLoad;
+  if (load && (!id || load.id === id)) {
+    load.cancelled = true;
+    activeLoad = null;
+    await hideTabNotice(load.tabId);
+    if (notifyApp && socket && load.id && !load.refresh) {
+      send(socket.ws, "switch_status", { id: load.id, status: "cancelled" });
+    }
+    setState({ loading: null });
+  }
+  if (!id) followTabState = null;
+}
+
+async function triggerTabRevealedCapture(load) {
+  if (!load || load.cancelled || activeLoad !== load || load.completing) return;
+  load.needsTab = false;
+  setState({ loading: state.loading ? { ...state.loading, needsTab: false, step: "capturing" } : null });
+  await sendToAllFrames(load.tabId, { type: "start_player_muted", tryClick: true });
+  const deadline = Date.now() + 4000;
+  while (!load.cancelled && activeLoad === load && Date.now() < deadline) {
+    const found = await tryCaptureAnyFrame(load.tabId);
+    if (found) {
+      load.completing = true;
+      await finishLoadCapture(load, found);
+      return;
+    }
+    await sleep(LOAD_POLL_MS);
+  }
+}
+
+async function handleLoadEpisode(msg) {
+  if (!state.enabled) return;
+  await cancelActiveLoad(null, false);
+  followTabState = null;
+
+  const id = typeof msg.id === "string" ? msg.id : "";
+  const refresh = Boolean(msg.refresh);
+  const showTab = msg.show_tab !== false;
+  const epNum = typeof msg.episode_number === "number" ? msg.episode_number : null;
+  const epTitle = typeof msg.episode_title === "string" ? msg.episode_title : null;
+  const targetUrl = typeof msg.url === "string" && /^https?:/.test(msg.url) ? msg.url : null;
+  const nextControl = Boolean(msg.next_control);
+
+  // Remember the user's current tab and window before touching focus (design 3.7).
+  const [prevTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  const prevWin = prevTab?.windowId != null ? await chrome.windows.get(prevTab.windowId).catch(() => null) : null;
+
+  const load = {
+    id,
+    refresh,
+    cancelled: false,
+    completing: false,
+    tabId: typeof msg.tab_id === "number" ? msg.tab_id : (state.sent?.tabId ?? -1),
+    seriesWindowId: null,
+    prevTabId: prevTab?.id ?? null,
+    prevWindowId: prevTab?.windowId ?? null,
+    prevWindowState: prevWin?.state || "normal",
+    userActed: false,
+    fronted: false,
+    needsClick: false,
+    needsTab: false,
+    episodeNumber: epNum,
+    episodeTitle: epTitle,
+    showTab,
+    originMasterUrl: state.sent?.masterUrl || "",
+    originDocId: state.sent?.documentId || "",
+  };
+  activeLoad = load;
+
+  if (!refresh) {
+    setState({
+      loading: { id, tabId: load.tabId, episodeNumber: epNum, episodeTitle: epTitle, step: "opened", needsClick: false, needsTab: false, showTab },
+    });
+    if (socket && id) send(socket.ws, "switch_progress", { id, step: "opened" });
+  }
+
+  let tab = load.tabId >= 0 ? await chrome.tabs.get(load.tabId).catch(() => null) : null;
+  let requireDiff = null;
+
+  if (targetUrl) {
+    recordExtensionNav(targetUrl);
+    if (tab) {
+      const done = waitForTabComplete(tab.id);
+      await chrome.tabs.update(tab.id, { url: targetUrl }).catch(() => null);
+      await done;
+    } else {
+      const createOpts = { url: targetUrl, active: false };
+      if (load.prevWindowId != null) createOpts.windowId = load.prevWindowId;
+      tab = await chrome.tabs.create(createOpts).catch(() => null);
+      if (!tab) {
+        if (socket && id && !refresh) send(socket.ws, "switch_status", { id, status: "failed", code: "webstream_no_stream" });
+        if (activeLoad === load) {
+          activeLoad = null;
+          setState({ loading: null });
+        }
+        return;
+      }
+      load.tabId = tab.id;
+      await waitForTabComplete(tab.id);
+    }
+  } else if (tab && (nextControl || epNum != null || msg.episode_label)) {
+    const clicked = await chrome.tabs
+      .sendMessage(
+        tab.id,
+        {
+          type: "click_next_control",
+          episode_number: epNum,
+          episode_label: msg.episode_label ?? null,
+          allow_next: nextControl,
+        },
+        { frameId: 0 },
+      )
+      .catch(() => null);
+    if (!clicked?.clicked) {
+      followTabState = { tabId: tab.id, originMasterUrl: load.originMasterUrl, originDocId: load.originDocId };
+      if (socket && id && !refresh) send(socket.ws, "switch_status", { id, status: "needs_pick" });
+      if (activeLoad === load) {
+        activeLoad = null;
+        setState({ loading: null });
+      }
+      return;
+    }
+    requireDiff = { masterUrl: load.originMasterUrl, documentId: load.originDocId };
+    await sleep(400);
+  } else {
+    followTabState = tab
+      ? { tabId: tab.id, originMasterUrl: load.originMasterUrl, originDocId: load.originDocId }
+      : null;
+    if (socket && id && !refresh) send(socket.ws, "switch_status", { id, status: "needs_pick" });
+    if (activeLoad === load) {
+      activeLoad = null;
+      setState({ loading: null });
+    }
+    return;
+  }
+
+  if (load.cancelled || activeLoad !== load) return;
+  tab = await chrome.tabs.get(load.tabId).catch(() => null);
+  if (!tab) return;
+  load.seriesWindowId = tab.windowId;
+
+  if (!refresh) {
+    setState({
+      loading: { id, tabId: load.tabId, episodeNumber: epNum, episodeTitle: epTitle, step: "capturing", needsClick: false, needsTab: false, showTab },
+    });
+    if (socket && id) send(socket.ws, "switch_progress", { id, step: "capturing" });
+  }
+
+  // First try muted start where the tab already is (captures eager players in background).
+  await sendToAllFrames(load.tabId, { type: "start_player_muted", tryClick: true });
+  await sleep(EAGER_CAPTURE_WAIT_MS);
+  if (load.cancelled || activeLoad !== load) return;
+
+  let found = await tryCaptureAnyFrame(load.tabId, { requireDifferentFrom: requireDiff, elapsedMs: 0 });
+  if (found) {
+    load.completing = true;
+    await finishLoadCapture(load, found);
+    return;
+  }
+
+  // Determine whether the series tab is currently hidden (background tab or minimised window).
+  const curTab = await chrome.tabs.get(load.tabId).catch(() => null);
+  const curWin = curTab ? await chrome.windows.get(curTab.windowId).catch(() => null) : null;
+  const isHidden = Boolean(!curTab?.active || !curWin?.focused || curWin?.state === "minimized");
+
+  if (isHidden && showTab) {
+    await showTabNotice(load.tabId, noticeProgressText(epNum), "progress");
+    if (curWin?.state === "minimized") {
+      await chrome.windows.update(curTab.windowId, { state: "normal", focused: true }).catch(() => {});
+    } else if (curTab) {
+      await chrome.windows.update(curTab.windowId, { focused: true }).catch(() => {});
+    }
+    await chrome.tabs.update(load.tabId, { active: true }).catch(() => {});
+    load.fronted = true;
+    await sleep(250);
+    await sendToAllFrames(load.tabId, { type: "start_player_muted", tryClick: true });
+  } else if (!isHidden) {
+    await showTabNotice(load.tabId, noticeProgressText(epNum), "progress");
+  }
+
+  // Poll up to LOAD_HARD_LIMIT_MS (8 s, design 3.7) for a capturable stream.
+  const startedAt = Date.now();
+  const limitMs = await chrome.storage.session
+    .get(["testLoadLimitMs"])
+    .then((s) => (typeof s.testLoadLimitMs === "number" && s.testLoadLimitMs > 0 ? s.testLoadLimitMs : LOAD_HARD_LIMIT_MS))
+    .catch(() => LOAD_HARD_LIMIT_MS);
+  let nudged = false;
+  while (!load.cancelled && activeLoad === load && Date.now() - startedAt < limitMs) {
+    // After 2 s on next_control, accept any playing stream even if test fixture reuses URL.
+    const elapsedMs = Date.now() - startedAt;
+    const diffCheck = requireDiff && elapsedMs < 2000 ? requireDiff : null;
+    found = await tryCaptureAnyFrame(load.tabId, { requireDifferentFrom: diffCheck, elapsedMs });
+    if (found) {
+      load.completing = true;
+      await finishLoadCapture(load, found);
+      return;
+    }
+    if (!nudged && Date.now() - startedAt >= 1500) {
+      nudged = true;
+      await sendToAllFrames(load.tabId, { type: "start_player_muted", tryClick: true });
+    }
+    await sleep(LOAD_POLL_MS);
+  }
+
+  if (load.cancelled || activeLoad !== load) return;
+
+  // Hard limit reached without capture: needs_tab (hidden + show_tab off) or needs_click (keep tab in front).
+  if (isHidden && !showTab && !load.fronted) {
+    load.needsTab = true;
+    setState({ loading: state.loading ? { ...state.loading, needsTab: true } : null });
+    if (socket && id && !refresh) send(socket.ws, "switch_status", { id, status: "needs_tab" });
+  } else {
+    load.needsClick = true;
+    // Decision 3: when a real click is needed, the series tab stays in front (do not restore).
+    load.fronted = false;
+    await showTabNotice(load.tabId, noticeWarnText(epNum), "warn");
+    setState({ loading: state.loading ? { ...state.loading, needsClick: true } : null });
+    if (socket && id && !refresh) send(socket.ws, "switch_status", { id, status: "needs_click" });
+  }
+}
+
 // ---- Listeners: content scripts, shortcut, panel port, alarms -----------------------------
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || !sender.tab) return;
+  if (msg.type === "user_acted") {
+    if (activeLoad && activeLoad.tabId === sender.tab.id) activeLoad.userActed = true;
+    return;
+  }
+  if (msg.type === "video_playing") {
+    if (!state.enabled) return;
+    const tabId = sender.tab.id;
+    // 1. Waiting in needs_click / needs_tab on this tab -> capture & continue immediately!
+    if (
+      activeLoad &&
+      activeLoad.tabId === tabId &&
+      (activeLoad.needsClick || activeLoad.needsTab) &&
+      !activeLoad.cancelled &&
+      !activeLoad.completing
+    ) {
+      const load = activeLoad;
+      void (async () => {
+        const cap = await inspectFrameOnce(tabId, sender.frameId, sender.documentId || "", msg.video);
+        if (!cap || load.cancelled || activeLoad !== load || load.completing) return;
+        load.completing = true;
+        await finishLoadCapture(load, {
+          drm: Boolean(cap.drm),
+          captured: cap,
+          frame: { frameId: sender.frameId, documentId: sender.documentId || "", video: msg.video },
+        });
+      })();
+      return;
+    }
+    // 2. W7 follow_tab mode (decision 13): next video started in the series tab is sent automatically!
+    if (followTabState && followTabState.tabId === tabId) {
+      const follow = followTabState;
+      void (async () => {
+        const cap = await inspectFrameOnce(tabId, sender.frameId, sender.documentId || "", msg.video);
+        if (!cap || cap.drm || followTabState !== follow) return;
+        if (
+          cap.picked.url === follow.originMasterUrl &&
+          (!sender.documentId || sender.documentId === follow.originDocId)
+        ) {
+          return;
+        }
+        followTabState = null;
+        await pauseAndMuteTab(tabId);
+        await captureAndSend(tabId, sender.frameId, sender.documentId || "", msg.video);
+        await pauseAndMuteTab(tabId);
+      })();
+    }
+    return;
+  }
   if (msg.type === "video_ready") {
     if (!state.enabled) return;
     if (msg.hasDrm) {
@@ -1026,11 +1539,11 @@ chrome.runtime.onConnect.addListener((port) => {
         break;
       case "focus_tab":
         if (typeof msg.tabId === "number") {
-          void chrome.tabs.get(msg.tabId).then((t) => {
-            void chrome.tabs.update(t.id, { active: true });
-            void chrome.windows.update(t.windowId, { focused: true });
-          }).catch(() => {});
+          void focusSeriesTab(msg.tabId);
         }
+        break;
+      case "cancel_load":
+        void cancelActiveLoad(null, true);
         break;
       case "open_shortcuts":
         void chrome.tabs.create({ url: shortcutsUrl() });

@@ -742,6 +742,36 @@ class WebStreamNotReadyError(ChromecastPlaylistError):
     code: ClassVar[str] = "webstream_not_ready"
 
 
+class WebStreamExtensionOffError(ChromecastPlaylistError):
+    """An episode switch was requested while Send to app is turned off in the extension (FT2.7)."""
+
+    code: ClassVar[str] = "webstream_extension_off"
+
+
+class WebStreamBrowserClosedError(ChromecastPlaylistError):
+    """The browser or extension is offline while waiting to load an episode (FT2.7)."""
+
+    code: ClassVar[str] = "webstream_browser_closed"
+
+
+class WebStreamNeedsClickError(ChromecastPlaylistError):
+    """The episode player requires a real click in the browser (FT2.7)."""
+
+    code: ClassVar[str] = "webstream_needs_click"
+
+
+class WebStreamEpisodeTimeoutError(ChromecastPlaylistError):
+    """Waiting for the browser to start the next episode timed out (FT2.7)."""
+
+    code: ClassVar[str] = "webstream_episode_timeout"
+
+
+class WebStreamNoNextError(ChromecastPlaylistError):
+    """No next episode exists in the current web stream episode list (FT2.7)."""
+
+    code: ClassVar[str] = "webstream_no_next"
+
+
 # ---------------------------------------------------------------------------------------------
 # User text (M4.6.3)
 # ---------------------------------------------------------------------------------------------
@@ -890,6 +920,15 @@ USER_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "from your browser.",
         "webstream_no_video": "The web stream sent no picture. Send it again from your browser.",
         "webstream_not_ready": "There is no web stream to play. Send one from your browser.",
+        "webstream_extension_off": "Send to app is off in your browser. Turn it on in the "
+        "extension's panel to load episodes.",
+        "webstream_browser_closed": "Open your browser to continue. The episode loads when the "
+        "extension connects.",
+        "webstream_needs_click": "Press play in your browser. Casting continues when the video "
+        "starts.",
+        "webstream_episode_timeout": "The next episode did not start in your browser in time. "
+        "Start it on the page and press Send to app.",
+        "webstream_no_next": "This was the last episode in the list.",
     }
 )
 

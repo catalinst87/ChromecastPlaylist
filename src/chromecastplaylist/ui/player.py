@@ -489,11 +489,24 @@ def active_playlist(s: Snapshot) -> PlaylistInfo | None:
 
 def status_line(s: Snapshot, m: UiMemory, now: float) -> str:
     """The text under the title (spec 5.7), first match wins."""
-    if (
-        s.web_stream.current_source is PlaybackSource.WEB_STREAM
-        and s.web_stream.phase is WebStreamPhase.REFRESHING
-    ):
-        return _tr("Switching...")
+    if s.web_stream.current_source is PlaybackSource.WEB_STREAM:
+        phase = s.web_stream.phase
+        if phase is WebStreamPhase.REFRESHING:
+            return _tr("Switching...")
+        if phase is WebStreamPhase.SWITCHING:
+            n = s.web_stream.target_episode
+            return (
+                _tr("Loading episode {n}...").format(n=n)
+                if n is not None
+                else _tr("Loading next episode...")
+            )
+        if phase in (
+            WebStreamPhase.NEEDS_CLICK,
+            WebStreamPhase.NEEDS_BROWSER,
+            WebStreamPhase.NEEDS_TAB,
+            WebStreamPhase.NEEDS_PICK,
+        ):
+            return _tr("Waiting for your browser")
     kind = derived.switching(m, s, now)
     if kind is not None:
         return _tr(_SWITCH_TEXT[kind])
@@ -539,7 +552,7 @@ def controls(s: Snapshot, m: UiMemory, now: float) -> Controls:
     return Controls(
         has_device=has_device,
         play=(transport or released) and has_playable,
-        transport=transport and not web,
+        transport=transport and (not web or bool(s.web_stream.episodes)),
         playlist=transport and not web and active_playlist(s) is not None,
         stop=transport and loaded and s.state is not PlayerState.FINISHED,
         seek=transport
@@ -1196,9 +1209,15 @@ class PlayerBar(QFrame):
         c = controls(s, m, now)
         title = playing_title(s)
         web = s.web_stream.current_source is PlaybackSource.WEB_STREAM
-        loaded = not derived.nothing_loaded(s) or (
-            web and s.web_stream.phase is WebStreamPhase.REFRESHING
+        web_waiting = web and s.web_stream.phase in (
+            WebStreamPhase.REFRESHING,
+            WebStreamPhase.SWITCHING,
+            WebStreamPhase.NEEDS_CLICK,
+            WebStreamPhase.NEEDS_BROWSER,
+            WebStreamPhase.NEEDS_TAB,
+            WebStreamPhase.NEEDS_PICK,
         )
+        loaded = not derived.nothing_loaded(s) or web_waiting
         self.title.set_full_text(title if loaded and title is not None else _tr("Nothing playing"))
         self.status.setText(status_line(s, m, now))
 

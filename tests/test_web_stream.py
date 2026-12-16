@@ -44,15 +44,21 @@ from chromecastplaylist.core.commands import (
     CancelWebStreamWait,
     ClearWebStream,
     LoadFiles,
+    Next,
     Pause,
     Play,
     PlayItem,
+    PlayWebEpisode,
     PlayWebStream,
+    Previous,
     RemoveWatched,
     Seek,
     SelectDevice,
     SelectSubtitle,
+    SetShutdownAfterCurrent,
     SetSubtitleDelay,
+    SetVolume,
+    ShowEpisodeTab,
     Stop,
     UpdateSettings,
 )
@@ -60,11 +66,18 @@ from chromecastplaylist.core.decision import PlanChoices
 from chromecastplaylist.core.devices import DEFAULT_PROFILE
 from chromecastplaylist.core.errors import (
     CastConnectError,
+    CastTakenOverError,
+    DeviceLostError,
+    InvalidDataError,
     MediaNotFoundError,
     NoFreePortError,
     NotConnectedError,
     ProbeError,
+    WebStreamEpisodeTimeoutError,
     WebStreamExpiredError,
+    WebStreamExtensionOffError,
+    WebStreamNoNextError,
+    WebStreamNotConnectedError,
     WebStreamNotReadyError,
     WebStreamNoVideoError,
 )
@@ -73,6 +86,7 @@ from chromecastplaylist.core.events import (
     Event,
     PlaybackSource,
     PlayerState,
+    SwitchStep,
     WebStreamPhase,
 )
 from chromecastplaylist.core.extension_listener import ExtensionListener
@@ -86,7 +100,7 @@ from chromecastplaylist.core.net import PortRange
 from chromecastplaylist.core.power import FakePowerAdapter
 from chromecastplaylist.core.relay import LoopbackRelay, RelayConfig
 from chromecastplaylist.core.server import MediaServer
-from chromecastplaylist.core.service import CoreDeps, CoreService
+from chromecastplaylist.core.service import CoreDeps, CoreService, ReconnectPolicy
 from chromecastplaylist.core.store import Store
 from chromecastplaylist.core.subtitles import SubtitleCache
 from chromecastplaylist.core.webstream import (
@@ -459,6 +473,43 @@ class FakeExtensionClient:
             lambda: (st := service.extension_state()) is not None and st.online and st.enabled
         )
 
+    def reconnect(
+        self, service: CoreService, *, enabled: bool = True, status_updates: bool = False
+    ) -> dict[str, Any]:
+        assert self.token is not None
+
+        async def _reconn() -> dict[str, Any]:
+            if self.ws is not None:
+                await self.ws.close()
+            if self.session is not None:
+                await self.session.close()
+            self.session = aiohttp.ClientSession()
+            self.ws = await self.session.ws_connect(
+                f"http://127.0.0.1:{self.port}/ws", headers={"Origin": ORIGIN}
+            )
+            hello: dict[str, Any] = {
+                "v": 1,
+                "type": "hello",
+                "token": self.token,
+                "enabled": enabled,
+            }
+            if status_updates:
+                hello["status_updates"] = True
+            await self.ws.send_str(json.dumps(hello))
+            msg = await self.ws.receive(timeout=5)
+            return json.loads(msg.data)  # type: ignore[no-any-return]
+
+        frame = self._run(_reconn())
+        assert frame["type"] == "welcome"
+        _wait_until(
+            lambda: (
+                (st := service.extension_state()) is not None
+                and st.online
+                and st.enabled == enabled
+            )
+        )
+        return frame
+
     def send_stream(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.send(payload)
         ack = self.receive(timeout=5.0)
@@ -623,7 +674,9 @@ class Rig:
         *,
         db_path: Path | None = None,
         refresh_timeout_s: float = 10.0,
+        wait_timeout_s: float = 120.0,
         autostart: bool = True,
+        reconnect: ReconnectPolicy | None = None,
     ) -> None:
         self.tmp_path = tmp_path
         self.db_path = db_path or (tmp_path / "app.db")
@@ -653,6 +706,8 @@ class Rig:
             resume_rule=resume.ResumeRule(min_s=1.0, tail_s=1.0),
             power=FakePowerAdapter(),
             web_refresh_timeout_s=refresh_timeout_s,
+            web_wait_timeout_s=wait_timeout_s,
+            reconnect=reconnect,
         )
         self.service.start()
         self.service.subscribe(self.events.append)
@@ -2073,3 +2128,1072 @@ def test_received_stream_play_failure_and_cross_page_during_refresh(
         upstream.expire_status = None
         ext_c.stop()
         rig_c.close()
+
+
+def _three_episodes(current: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "number": n,
+            "label": str(n),
+            "title": f"Episode {n}",
+            "url": f"https://streamsite.example{SECRET_PAGE_PATH}?ep={n}",
+            "current": n == current,
+        }
+        for n in (7, 8, 9)
+    ]
+
+
+@requires_ffmpeg
+def test_episode_switching_next_previous_steps_and_show_tab_setting(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.7: PlayWebEpisode, switch_progress steps, Next/Previous, and web_stream_show_tab."""
+    rig = Rig(tmp_path)
+    ext = rig.connect_extension()
+    try:
+        ep7_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=7"
+        ep8_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=8"
+        ep9_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=9"
+
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        # Clicking the already-playing episode (index 0) is a no-op
+        rig.service.dispatch(PlayWebEpisode(0))
+        rig.service.flush()
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+
+        # Switch to Episode 8 (index 1) with web_stream_show_tab=False
+        rig.service.dispatch(UpdateSettings(web_stream_show_tab=False))
+        rig.service.flush()
+        rig.service.dispatch(PlayWebEpisode(1))
+        cmd = ext.receive(timeout=5.0)
+        assert cmd["type"] == "load_episode"
+        assert cmd["url"] == ep8_url
+        assert cmd["episode_number"] == 8
+        assert cmd["show_tab"] is False
+        assert cmd["refresh"] is False
+        sw_id = cmd["id"]
+
+        snap = rig.service.snapshot().web_stream
+        assert snap.phase is WebStreamPhase.SWITCHING
+        assert snap.target_episode == 8
+        assert snap.switch_step is SwitchStep.OPENED
+        assert snap.episodes[1].current is True
+        assert snap.up_next == 9
+
+        # Progress step updates reach snapshot
+        ext.send({"v": 1, "type": "switch_progress", "id": sw_id, "step": "capturing"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.switch_step is SwitchStep.CAPTURING)
+        ext.send({"v": 1, "type": "switch_progress", "id": sw_id, "step": "starting"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.switch_step is SwitchStep.STARTING)
+
+        # Extension sends Ep 8 -> plays automatically
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep8_url, episode=8, episodes=_three_episodes(8))
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 8
+            )
+        )
+        assert rig.service.snapshot().web_stream.target_episode is None
+        assert rig.service.snapshot().web_stream.switch_step is None
+
+        # Next switches to Ep 9; Next at last episode emits webstream_no_next
+        rig.service.dispatch(Next())
+        cmd9 = ext.receive(timeout=5.0)
+        assert cmd9["type"] == "load_episode" and cmd9["url"] == ep9_url
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep9_url, episode=9, episodes=_three_episodes(9))
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 9
+            )
+        )
+
+        rig.events.clear()
+        rig.service.dispatch(Next())
+        rig.service.flush()
+        assert any(
+            isinstance(ev, ErrorOccurred) and ev.code == WebStreamNoNextError.code
+            for ev in rig.events
+        )
+
+        # Previous switches back to Ep 8
+        rig.service.dispatch(Previous())
+        cmd_prev = ext.receive(timeout=5.0)
+        assert cmd_prev["type"] == "load_episode" and cmd_prev["url"] == ep8_url
+        rig.service.dispatch(CancelWebStreamWait())
+        cancel_msg = ext.receive(timeout=5.0)
+        assert cancel_msg["type"] == "cancel_load"
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.READY)
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
+def test_auto_advance_watched_marks_last_episode_autoplay_off_and_shutdown(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.7: FINISHED auto-advances + marks watched, handles last ep, autoplay off, shutdown."""
+    rig = Rig(tmp_path)
+    ext = rig.connect_extension()
+    try:
+        ep7_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=7"
+        ep8_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=8"
+        ep9_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=9"
+
+        # 1) Autoplay ON: Ep 7 finishes -> Ep 7 watched=True -> auto-advance to Ep 8
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+        assert rig.adapter._loop is not None
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        cmd = ext.receive(timeout=5.0)
+        assert cmd["type"] == "load_episode" and cmd["url"] == ep8_url
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.SWITCHING
+        assert rig.service.snapshot().web_stream.episodes[0].watched is True
+
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep8_url, episode=8, episodes=_three_episodes(8))
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 8
+            )
+        )
+        assert rig.service.snapshot().web_stream.episodes[0].watched is True
+
+        # 2) Autoplay OFF: Ep 8 finishes -> stays READY on Ep 9 without contacting browser;
+        # pressing PlayWebStream then switches to Ep 9.
+        rig.service.dispatch(UpdateSettings(web_stream_auto_next=False))
+        rig.service.flush()
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.READY)
+        ws = rig.service.snapshot().web_stream
+        assert ws.episodes[1].watched is True
+        assert ws.episodes[2].current is True
+        assert ws.stream is not None and ws.stream.episode == 9
+
+        rig.service.dispatch(PlayWebStream(resume=True))
+        cmd9 = ext.receive(timeout=5.0)
+        assert cmd9["type"] == "load_episode" and cmd9["url"] == ep9_url
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep9_url, episode=9, episodes=_three_episodes(9))
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 9
+            )
+        )
+
+        # 3) Last episode finishes -> W10 READY + webstream_no_next toast
+        rig.service.dispatch(UpdateSettings(web_stream_auto_next=True))
+        rig.service.flush()
+        rig.events.clear()
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.READY)
+        assert rig.service.snapshot().web_stream.episodes[2].watched is True
+        assert any(
+            isinstance(ev, ErrorOccurred) and ev.code == WebStreamNoNextError.code
+            for ev in rig.events
+        )
+
+        # 4) Shutdown after current armed: Ep 7 finishes -> starts countdown, does NOT auto-advance
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+        rig.service.dispatch(SetShutdownAfterCurrent(True))
+        rig.service.flush()
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        _wait_until(lambda: rig.service.snapshot().power.countdown_remaining_s is not None)
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
+def test_needs_click_needs_tab_show_episode_tab_and_timeout(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.7: NEEDS_CLICK (W5), NEEDS_TAB (W6b), ShowEpisodeTab, and wait timeout."""
+    rig = Rig(tmp_path, wait_timeout_s=0.6)
+    ext = rig.connect_extension()
+    try:
+        ep7_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=7"
+        ep8_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=8"
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        # W5: extension reports needs_click -> ShowEpisodeTab sends show_tab -> stream arrives
+        rig.service.dispatch(PlayWebEpisode(1))
+        cmd = ext.receive(timeout=5.0)
+        sw_id = cmd["id"]
+        ext.send({"v": 1, "type": "switch_status", "id": sw_id, "status": "needs_click"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_CLICK)
+
+        rig.service.dispatch(ShowEpisodeTab())
+        show_cmd = ext.receive(timeout=5.0)
+        assert show_cmd["type"] == "show_tab" and show_cmd["tab_id"] == 42
+
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep8_url, episode=8, episodes=_three_episodes(8))
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 8
+            )
+        )
+
+        # W6b: needs_tab -> wait timeout fires webstream_episode_timeout and sends cancel_load
+        rig.events.clear()
+        rig.service.dispatch(PlayWebEpisode(2))
+        cmd2 = ext.receive(timeout=5.0)
+        ext.send({"v": 1, "type": "switch_status", "id": cmd2["id"], "status": "needs_tab"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_TAB)
+
+        cancel_cmd = ext.receive(timeout=5.0)
+        assert cancel_cmd["type"] == "cancel_load"
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+                and any(
+                    isinstance(ev, ErrorOccurred) and ev.code == WebStreamEpisodeTimeoutError.code
+                    for ev in rig.events
+                )
+            )
+        )
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
+def test_browser_closed_and_extension_off_auto_resume_on_reconnect(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.7: W6 Open your browser on socket loss or switch off, auto-continues on reconnect."""
+    rig = Rig(tmp_path)
+    ext = rig.connect_extension()
+    try:
+        ep7_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=7"
+        ep8_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=8"
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        # 1) Browser closed before episode switch -> W6 NEEDS_BROWSER (no error banner)
+        ext.close()
+        _wait_until(lambda: (st := rig.service.extension_state()) is not None and not st.online)
+        rig.events.clear()
+        rig.service.dispatch(PlayWebEpisode(1))
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_BROWSER)
+        assert not any(isinstance(ev, ErrorOccurred) for ev in rig.events)
+
+        # Browser reopens & reconnects -> automatically sends load_episode and resumes switching!
+        ext.reconnect(rig.service, enabled=True)
+        cmd = ext.receive(timeout=5.0)
+        assert cmd["type"] == "load_episode" and cmd["url"] == ep8_url
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.SWITCHING
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep8_url, episode=8, episodes=_three_episodes(8))
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 8
+            )
+        )
+
+        # 2) Extension switch turned OFF -> requesting episode emits webstream_extension_off + W6
+        ext.send({"v": 1, "type": "state", "enabled": False})
+        _wait_until(lambda: (st := rig.service.extension_state()) is not None and not st.enabled)
+        rig.events.clear()
+        rig.service.dispatch(PlayWebEpisode(2))
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_BROWSER)
+        assert any(
+            isinstance(ev, ErrorOccurred) and ev.code == WebStreamExtensionOffError.code
+            for ev in rig.events
+        )
+
+        # Turning switch back ON continues automatically
+        ext.send({"v": 1, "type": "state", "enabled": True})
+        cmd9 = ext.receive(timeout=5.0)
+        assert cmd9["type"] == "load_episode" and cmd9["episode_number"] == 9
+        rig.service.dispatch(CancelWebStreamWait())
+        _ = ext.receive(timeout=5.0)
+
+        # 3) Unpaired browser -> emits webstream_not_connected, stays READY
+        rig.service.disconnect_extension()
+        _wait_until(
+            lambda: (st := rig.service.extension_state()) is not None and st.browser is None
+        )
+        rig.events.clear()
+        rig.service.dispatch(PlayWebEpisode(0))
+        rig.service.flush()
+        assert any(
+            isinstance(ev, ErrorOccurred) and ev.code == WebStreamNotConnectedError.code
+            for ev in rig.events
+        )
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
+def test_urlless_next_control_needs_pick_follow_tab_and_tv_status_pushes(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.7: no-URL episode list tries next_control -> W7 NEEDS_PICK follow-tab + tv_status."""
+    rig = Rig(tmp_path)
+    ext = rig.connect_extension()
+    try:
+        ep1_url = f"https://streamsite.example{SECRET_PAGE_PATH}?show=nolist"
+        ep2_url = f"https://streamsite.example{SECRET_PAGE_PATH}?show=nolist&p=2"
+        # Empty episode list (aniwaves-type)
+        ext.send_stream(_stream_payload(upstream, page_url=ep1_url, episode=1, episodes=[]))
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        # Episode ends -> Core asks extension for next_control
+        assert rig.adapter._loop is not None
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        cmd = ext.receive(timeout=5.0)
+        assert cmd["type"] == "load_episode"
+        assert cmd["next_control"] is True
+        assert "url" not in cmd
+
+        # Extension finds no Next control -> switch_status: needs_pick -> W7 NEEDS_PICK + follow_tab
+        ext.send({"v": 1, "type": "switch_status", "id": cmd["id"], "status": "needs_pick"})
+        follow_on = ext.receive(timeout=5.0)
+        assert follow_on["type"] == "follow_tab"
+        assert follow_on["tab_id"] == 42 and follow_on["active"] is True
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_PICK)
+
+        # Next stream arriving from the same tab (tab_id=42) plays automatically (decision 13)!
+        ext.send_stream(_stream_payload(upstream, page_url=ep2_url, episode=2, episodes=[]))
+        follow_off = ext.receive(timeout=5.0)
+        assert follow_off["type"] == "follow_tab" and follow_off["active"] is False
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 2
+            )
+        )
+
+        # Reconnect with status_updates=True and verify tv_status contains no secrets/URLs
+        ext.reconnect(rig.service, enabled=True, status_updates=True)
+        tv = ext.receive(timeout=5.0)
+        assert tv["type"] == "tv_status"
+        assert tv["phase"] == "playing"
+        assert tv["device"] == "Living Room"
+        raw_tv = json.dumps(tv)
+        assert SECRET_PAGE_PATH not in raw_tv
+        assert SECRET_TOKEN not in raw_tv
+        assert SECRET_COOKIE not in raw_tv
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
+def test_rapid_switch_mid_switch_interrupts_w7_crosstab_and_watched_persistence(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.7 edge cases: rapid switching, mid-switch drops/unpair, takeover/local switch,
+    W7 cross-tab safety, PlayWebEpisode validation, and SQLite watched persistence."""
+    with pytest.raises(InvalidDataError):
+        PlayWebEpisode(-1)
+    with pytest.raises(InvalidDataError):
+        PlayWebEpisode(True)
+
+    db_path = tmp_path / "library.sqlite3"
+    local_mp4 = upstream.assets["mp4"]
+    rig = Rig(tmp_path / "run1", db_path=db_path)
+    ext = rig.connect_extension()
+    try:
+        ep7_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=7"
+        ep8_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=8"
+        ep9_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=9"
+
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        # 1) Rapid episode switching: Ep 8 superseded by Ep 9 -> cancel_load + stale frames ignored
+        rig.service.dispatch(PlayWebEpisode(1))
+        cmd1 = ext.receive(timeout=5.0)
+        assert cmd1["type"] == "load_episode" and cmd1["url"] == ep8_url
+        sw1 = cmd1["id"]
+
+        rig.service.dispatch(PlayWebEpisode(2))
+        cancel1 = ext.receive(timeout=5.0)
+        assert cancel1["type"] == "cancel_load" and cancel1["id"] == sw1
+        cmd2 = ext.receive(timeout=5.0)
+        assert cmd2["type"] == "load_episode" and cmd2["url"] == ep9_url
+        sw2 = cmd2["id"]
+        assert sw2 != sw1
+
+        # Stale progress & status frames from sw1 must be ignored
+        ext.send({"v": 1, "type": "switch_progress", "id": sw1, "step": "starting"})
+        ext.send({"v": 1, "type": "switch_status", "id": sw1, "status": "needs_click"})
+        ext.send({"v": 1, "type": "switch_status", "id": sw1, "status": "failed"})
+        ext.send({"v": 1, "type": "switch_progress", "id": sw2, "step": "capturing"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.switch_step is SwitchStep.CAPTURING)
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.SWITCHING
+        assert rig.service.snapshot().web_stream.target_episode == 9
+
+        # 2) Socket drop mid-switch -> W6 NEEDS_BROWSER -> reconnect auto-resumes load_episode
+        ext.close()
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_BROWSER)
+        assert rig.service.snapshot().web_stream.switch_step is None
+        ext.reconnect(rig.service, enabled=True)
+        cmd2_resumed = ext.receive(timeout=5.0)
+        assert cmd2_resumed["type"] == "load_episode" and cmd2_resumed["url"] == ep9_url
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.SWITCHING
+
+        # 3) Extension switch turned off mid-switch -> W6 -> re-enable resumes
+        ext.send({"v": 1, "type": "state", "enabled": False})
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_BROWSER)
+        ext.send({"v": 1, "type": "state", "enabled": True})
+        cmd2_re = ext.receive(timeout=5.0)
+        assert cmd2_re["type"] == "load_episode" and cmd2_re["url"] == ep9_url
+
+        # 4) Device disconnect during SWITCHING -> sends cancel_load and returns to READY
+        rig.service.dispatch(SelectDevice(None))
+        cancel_disc = ext.receive(timeout=5.0)
+        assert cancel_disc["type"] == "cancel_load"
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.READY)
+
+        # Re-select device for W7 cross-tab and local-playback interruption checks
+        rig.service.dispatch(SelectDevice(rig.device.uuid))
+        _wait_until(lambda: rig.service.snapshot().devices.selected == rig.device.uuid)
+
+        # 5) W7 NEEDS_PICK: cross-tab stream cancels follow_tab; local LoadFiles also cancels W7
+        ext.send_stream(
+            _stream_payload(
+                upstream,
+                page_url=f"https://streamsite.example{SECRET_PAGE_PATH}?nolist=1",
+                episode=1,
+                episodes=[],
+            )
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+        assert rig.adapter._loop is not None
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        cmd_nl = ext.receive(timeout=5.0)
+        ext.send({"v": 1, "type": "switch_status", "id": cmd_nl["id"], "status": "needs_pick"})
+        follow_on = ext.receive(timeout=5.0)
+        assert follow_on["type"] == "follow_tab" and follow_on["active"] is True
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_PICK)
+
+        # Manual stream from another tab (tab_id=99) cancels W7 (cancel_load + follow_tab false)
+        other_tab_payload = _stream_payload(
+            upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7)
+        )
+        other_tab_payload["tab_id"] = 99
+        ext.send(other_tab_payload)
+        got_types: set[str] = set()
+        for _ in range(3):
+            msg = ext.receive(timeout=5.0)
+            got_types.add(str(msg["type"]))
+            if msg["type"] == "follow_tab":
+                assert msg["active"] is False and msg["tab_id"] == 42
+        assert got_types == {"stream_ack", "cancel_load", "follow_tab"}
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        # Ep 7 finishes -> marks watched in SQLite, then local LoadFiles interrupts SWITCHING
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        cmd_auto = ext.receive(timeout=5.0)
+        assert cmd_auto["type"] == "load_episode" and cmd_auto["url"] == ep8_url
+        assert rig.service.snapshot().web_stream.episodes[0].watched is True
+
+        rig.service.dispatch(LoadFiles((local_mp4,)))
+        cancel_local = ext.receive(timeout=5.0)
+        assert cancel_local["type"] == "cancel_load"
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().state is PlayerState.PLAYING
+                and rig.service.snapshot().web_stream.current_source is PlaybackSource.QUEUE
+                and rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+            )
+        )
+
+        # 6) Unpair mid-switch -> cancels switch cleanly with webstream_not_connected
+        rig.service.dispatch(PlayWebEpisode(1))
+        _ = ext.receive(timeout=5.0)
+        rig.events.clear()
+        rig.service.disconnect_extension()
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+                and any(
+                    isinstance(ev, ErrorOccurred) and ev.code == WebStreamNotConnectedError.code
+                    for ev in rig.events
+                )
+            )
+        )
+    finally:
+        ext.stop()
+        rig.close()
+
+    # 7) Restart CoreService against same SQLite DB -> Ep 7 watched mark persists across restarts
+    rig2 = Rig(tmp_path / "run2", db_path=db_path, autostart=False)
+    ext2 = rig2.connect_extension()
+    try:
+        ep8_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=8"
+        ext2.send_stream(
+            _stream_payload(upstream, page_url=ep8_url, episode=8, episodes=_three_episodes(8))
+        )
+        _wait_until(lambda: rig2.service.snapshot().web_stream.stream is not None)
+        ws2 = rig2.service.snapshot().web_stream
+        assert ws2.episodes[0].watched is True
+        assert ws2.episodes[1].watched is False
+    finally:
+        ext2.stop()
+        rig2.close()
+
+
+@requires_ffmpeg
+def test_cast_events_and_takeover_disconnect_outage_during_web_switch(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.7 regressions (D1, D2): Cast events keep switch phase; takeover/disconnect/outage
+    release and cancel an active web switch."""
+    rig = Rig(
+        tmp_path,
+        reconnect=ReconnectPolicy(first=10.0, maximum=10.0, keep_load=0.25),
+    )
+    ext = rig.connect_extension()
+    try:
+        ep7_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=7"
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        # D1: Routine Cast events (e.g. SetVolume -> ReceiverStatus) during SWITCHING/NEEDS_CLICK
+        # must NOT overwrite web_stream.phase to READY.
+        rig.service.dispatch(PlayWebEpisode(1))
+        cmd = ext.receive(timeout=5.0)
+        sw_id = cmd["id"]
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.SWITCHING
+        rig.service.dispatch(SetVolume(0.4))
+        rig.service.flush()
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.SWITCHING
+        assert rig.service.snapshot().web_stream.target_episode == 8
+
+        ext.send({"v": 1, "type": "switch_status", "id": sw_id, "status": "needs_click"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_CLICK)
+        rig.service.dispatch(SetVolume(0.5))
+        rig.service.flush()
+        ws = rig.service.snapshot().web_stream
+        assert ws.phase is WebStreamPhase.NEEDS_CLICK
+        assert ws.target_episode == 8
+
+        # D2a: Device takeover during NEEDS_CLICK cancels the switch and sends cancel_load.
+        rig.events.clear()
+        assert rig.adapter._loop is not None
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_takeover)
+        cancel_takeover = ext.receive(timeout=5.0)
+        assert cancel_takeover["type"] == "cancel_load" and cancel_takeover["id"] == sw_id
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+                and rig.service.snapshot().web_stream.target_episode is None
+                and any(
+                    isinstance(ev, ErrorOccurred) and ev.code == CastTakenOverError.code
+                    for ev in rig.events
+                )
+            )
+        )
+
+        # D2b: DISCONNECTED during W7 NEEDS_PICK cancels switch + sends cancel_load & follow_tab off
+        ext.send_stream(
+            _stream_payload(
+                upstream,
+                page_url=f"https://streamsite.example{SECRET_PAGE_PATH}?nolist=d2",
+                episode=1,
+                episodes=[],
+            )
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        cmd_nl = ext.receive(timeout=5.0)
+        ext.send({"v": 1, "type": "switch_status", "id": cmd_nl["id"], "status": "needs_pick"})
+        follow_on = ext.receive(timeout=5.0)
+        assert follow_on["type"] == "follow_tab" and follow_on["active"] is True
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_PICK)
+
+        rig.events.clear()
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.DISCONNECTED)
+        )
+        msgs = [ext.receive(timeout=5.0), ext.receive(timeout=5.0)]
+        by_type = {m["type"]: m for m in msgs}
+        assert by_type["cancel_load"]["id"] == cmd_nl["id"]
+        assert by_type["follow_tab"]["active"] is False and by_type["follow_tab"]["tab_id"] == 42
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+                and any(
+                    isinstance(ev, ErrorOccurred) and ev.code == DeviceLostError.code
+                    for ev in rig.events
+                )
+            )
+        )
+
+        # D2c: Prolonged outage (LOST -> _outage_too_long) during SWITCHING cancels the switch
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.CONNECTED)
+        )
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+        rig.service.dispatch(PlayWebEpisode(1))
+        cmd_out = ext.receive(timeout=5.0)
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.SWITCHING
+
+        rig.events.clear()
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.LOST)
+        )
+        cancel_out = ext.receive(timeout=5.0)
+        assert cancel_out["type"] == "cancel_load" and cancel_out["id"] == cmd_out["id"]
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+                and any(
+                    isinstance(ev, ErrorOccurred) and ev.code == DeviceLostError.code
+                    for ev in rig.events
+                )
+            )
+        )
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
+def test_manual_send_cancels_active_switch_urlless_non_next_and_offline_queued_play(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """FT2.7 regressions (D3, D4, D5): cross-tab manual Send cancels NEEDS_CLICK, same-tab manual
+    Send in NEEDS_PICK turns follow_tab off, URL-less non-next jump arms follow_tab, and failed
+    offline Play preserves Autoplay-off queued episode."""
+    rig = Rig(tmp_path)
+    ext = rig.connect_extension()
+    try:
+        ep7_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=7"
+        ep8_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=8"
+        other_url = f"https://othersite.example{SECRET_PAGE_PATH}?movie=1"
+
+        # D3a: Tab A enters NEEDS_CLICK; manual Send from Tab B (tab_id=99) sends cancel_load
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+        rig.service.dispatch(PlayWebEpisode(1))
+        cmd_a = ext.receive(timeout=5.0)
+        ext.send({"v": 1, "type": "switch_status", "id": cmd_a["id"], "status": "needs_click"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_CLICK)
+
+        tab_b = _stream_payload(
+            upstream, page_url=other_url, title="Other Movie", episode=1, episodes=[]
+        )
+        tab_b["tab_id"] = 99
+        tab_b["domain"] = "othersite.example"
+        ext.send(tab_b)
+        got = {m["type"]: m for m in (ext.receive(timeout=5.0), ext.receive(timeout=5.0))}
+        assert set(got) == {"stream_ack", "cancel_load"}
+        assert got["cancel_load"]["id"] == cmd_a["id"]
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.title == "Other Movie"
+            )
+        )
+
+        # D4 + D3b: URL-less episode list non-next jump (PlayWebEpisode(2)) -> needs_pick arms
+        # follow_tab {active: True}; subsequent same-tab send turns follow_tab {active: False} off.
+        rig.service.dispatch(Stop())
+        rig.service.flush()
+        urlless_eps = [
+            {"number": 1, "label": "1", "title": "One", "url": None, "current": True},
+            {"number": 2, "label": "2", "title": "Two", "url": None, "current": False},
+            {"number": 3, "label": "3", "title": "Three", "url": None, "current": False},
+        ]
+        nolist_url = f"https://streamsite.example{SECRET_PAGE_PATH}?btnshow=1"
+        ext.send_stream(
+            _stream_payload(upstream, page_url=nolist_url, episode=1, episodes=urlless_eps)
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and len(rig.service.snapshot().web_stream.episodes) == 3
+            )
+        )
+        rig.service.dispatch(PlayWebEpisode(2))
+        cmd_jump = ext.receive(timeout=5.0)
+        assert cmd_jump["type"] == "load_episode"
+        assert "url" not in cmd_jump
+        assert not cmd_jump.get("next_control")
+        assert cmd_jump["episode_number"] == 3
+
+        ext.send({"v": 1, "type": "switch_status", "id": cmd_jump["id"], "status": "needs_pick"})
+        follow_on = ext.receive(timeout=5.0)
+        assert follow_on["type"] == "follow_tab"
+        assert follow_on["tab_id"] == 42 and follow_on["active"] is True
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_PICK)
+
+        # Same-tab send (manual or auto) plays Ep 3 and sends follow_tab {active: False}
+        ep3_eps = [
+            {"number": 1, "label": "1", "title": "One", "url": None, "current": False},
+            {"number": 2, "label": "2", "title": "Two", "url": None, "current": False},
+            {"number": 3, "label": "3", "title": "Three", "url": None, "current": True},
+        ]
+        ext.send(
+            _stream_payload(
+                upstream,
+                page_url=f"https://streamsite.example{SECRET_PAGE_PATH}?btnshow=3",
+                episode=3,
+                episodes=ep3_eps,
+            )
+        )
+        pick_msgs = {m["type"]: m for m in (ext.receive(timeout=5.0), ext.receive(timeout=5.0))}
+        assert set(pick_msgs) == {"stream_ack", "follow_tab"}
+        assert pick_msgs["follow_tab"]["active"] is False
+        assert pick_msgs["follow_tab"]["tab_id"] == 42
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 3
+            )
+        )
+
+        # D5: Autoplay off queues Ep 8; offline PlayWebStream fails without losing queued Ep 8
+        rig.service.dispatch(UpdateSettings(web_stream_auto_next=False))
+        rig.service.flush()
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 7
+            )
+        )
+        rig.service.dispatch(PlayWebStream(resume=False))
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 7
+            )
+        )
+        assert rig.adapter._loop is not None
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.READY)
+        assert rig.service.snapshot().web_stream.stream is not None
+        assert rig.service.snapshot().web_stream.stream.episode == 8
+
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.LOST)
+        )
+        rig.events.clear()
+        rig.service.dispatch(PlayWebStream(resume=True))
+        rig.service.flush()
+        assert any(
+            isinstance(ev, ErrorOccurred) and ev.code == NotConnectedError.code for ev in rig.events
+        )
+        # Queued Ep 8 must still be intact after failed offline Play
+        assert rig.service.snapshot().web_stream.stream is not None
+        assert rig.service.snapshot().web_stream.stream.episode == 8
+
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.CONNECTED)
+        )
+        rig.service.dispatch(PlayWebStream(resume=True))
+        cmd_ep8 = ext.receive(timeout=5.0)
+        assert cmd_ep8["type"] == "load_episode" and cmd_ep8["url"] == ep8_url
+        rig.service.dispatch(CancelWebStreamWait())
+        _ = ext.receive(timeout=5.0)
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
+def test_web_switch_phase_preservation_double_disconnect_reopen_previous_and_play_offline(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """Additional D1-D5 boundary checks:
+    - D1: SetVolume/MediaStatus preserve NEEDS_TAB, NEEDS_BROWSER, NEEDS_PICK, and REFRESHING.
+    - D2: back-to-back DISCONNECTED emits one release/cancel_load; transient LOST recovers;
+      takeover during REFRESHING releases once.
+    - D3: closed-tab reopen matching target_url plays without cancel_load; autostart=False
+      cross-tab Send cancels switch and stays READY.
+    - D4: Previous() on a URL-less episode list sends no next_control and arms follow_tab.
+    - D5: Play() while DISCONNECTED preserves the Autoplay-off queued episode across reconnect.
+    """
+    rig = Rig(
+        tmp_path,
+        reconnect=ReconnectPolicy(first=10.0, maximum=10.0, keep_load=1.0),
+    )
+    ext = rig.connect_extension()
+    try:
+        ep7_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=7"
+        ep8_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=8"
+        ep9_url = f"https://streamsite.example{SECRET_PAGE_PATH}?ep=9"
+        other_url = f"https://othersite.example{SECRET_PAGE_PATH}?alt=1"
+
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        # D1 across NEEDS_TAB, NEEDS_BROWSER, and transient LOST -> CONNECTED recovery (D2)
+        rig.service.dispatch(PlayWebEpisode(1))
+        cmd1 = ext.receive(timeout=5.0)
+        sw1 = cmd1["id"]
+        ext.send({"v": 1, "type": "switch_status", "id": sw1, "status": "needs_tab"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_TAB)
+        rig.service.dispatch(SetVolume(0.35))
+        rig.adapter.emit_threadsafe(rig.adapter._media())
+        rig.service.flush()
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_TAB
+
+        # Transient LOST -> CONNECTED before keep_load expires must keep the switch alive
+        assert rig.adapter._loop is not None
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.LOST)
+        )
+        time.sleep(0.05)
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.CONNECTED)
+        )
+        time.sleep(0.05)
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_TAB
+
+        # D3 closed-tab reopen (new tab_id=77, matching target_url with extra tracking param):
+        # must play Ep 8 WITHOUT sending cancel_load.
+        reopened = _stream_payload(
+            upstream,
+            page_url=f"{ep8_url}&utm_source=test",
+            episode=8,
+            episodes=_three_episodes(8),
+        )
+        reopened["tab_id"] = 77
+        ext.send(reopened)
+        ack_reopen = ext.receive(timeout=5.0)
+        assert ack_reopen["type"] == "stream_ack" and ack_reopen["ok"] is True
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 8
+            )
+        )
+        # Ensure no unexpected cancel_load was queued
+        with pytest.raises(TimeoutError):
+            ext.receive(timeout=0.15)
+
+        # D1 NEEDS_BROWSER + D2 back-to-back DISCONNECTED -> single cancel_load & single error
+        rig.service.dispatch(PlayWebEpisode(2))
+        cmd2 = ext.receive(timeout=5.0)
+        sw2 = cmd2["id"]
+        ext.send({"v": 1, "type": "state", "enabled": False})
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_BROWSER)
+        rig.service.dispatch(SetVolume(0.45))
+        rig.service.flush()
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_BROWSER
+
+        ext.send({"v": 1, "type": "state", "enabled": True})
+        cmd2_re = ext.receive(timeout=5.0)
+        assert (
+            cmd2_re["type"] == "load_episode" and cmd2_re["id"] == sw2 and cmd2_re["url"] == ep9_url
+        )
+
+        rig.events.clear()
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.DISCONNECTED)
+        )
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.DISCONNECTED)
+        )
+        cancel2 = ext.receive(timeout=5.0)
+        assert cancel2["type"] == "cancel_load" and cancel2["id"] == sw2
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.READY)
+        time.sleep(0.1)
+        lost_errors = [
+            ev
+            for ev in rig.events
+            if isinstance(ev, ErrorOccurred) and ev.code == DeviceLostError.code
+        ]
+        assert len(lost_errors) == 1
+        with pytest.raises(TimeoutError):
+            ext.receive(timeout=0.15)
+
+        # Reconnect, test D1 REFRESHING + D2 takeover during REFRESHING
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.CONNECTED)
+        )
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        upstream.expire_status = 403
+        rig.service.dispatch(Seek(3.0))
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.REFRESHING)
+        refresh_cmd = ext.receive(timeout=5.0)
+        assert refresh_cmd["type"] == "load_episode" and refresh_cmd["refresh"] is True
+        rig.service.dispatch(SetVolume(0.55))
+        rig.service.flush()
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.REFRESHING
+
+        rig.events.clear()
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_takeover)
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.READY)
+        assert rig.service._web_refresh_timer is None
+        takeover_errors = [
+            ev
+            for ev in rig.events
+            if isinstance(ev, ErrorOccurred) and ev.code == CastTakenOverError.code
+        ]
+        assert len(takeover_errors) == 1
+        upstream.expire_status = None
+
+        # D3 with autostart=False: cross-tab Send during NEEDS_CLICK sends cancel_load -> READY
+        rig.service.dispatch(UpdateSettings(web_stream_autostart=False))
+        rig.service.flush()
+        rig.service.dispatch(PlayWebEpisode(1))
+        cmd3 = ext.receive(timeout=5.0)
+        ext.send({"v": 1, "type": "switch_status", "id": cmd3["id"], "status": "needs_click"})
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_CLICK)
+
+        tab_b = _stream_payload(
+            upstream, page_url=other_url, title="Alt Show", episode=1, episodes=[]
+        )
+        tab_b["tab_id"] = 99
+        tab_b["domain"] = "othersite.example"
+        ext.send(tab_b)
+        got_d3 = {m["type"]: m for m in (ext.receive(timeout=5.0), ext.receive(timeout=5.0))}
+        assert set(got_d3) == {"stream_ack", "cancel_load"}
+        assert got_d3["cancel_load"]["id"] == cmd3["id"]
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+                and rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.title == "Alt Show"
+            )
+        )
+
+        # D4 Previous() on URL-less episode list + D1 SetVolume during NEEDS_PICK
+        urlless = [
+            {"number": 1, "label": "1", "title": "One", "url": None, "current": False},
+            {"number": 2, "label": "2", "title": "Two", "url": None, "current": True},
+            {"number": 3, "label": "3", "title": "Three", "url": None, "current": False},
+        ]
+        ext.send_stream(
+            _stream_payload(
+                upstream,
+                page_url=f"https://streamsite.example{SECRET_PAGE_PATH}?ul=2",
+                episode=2,
+                episodes=urlless,
+            )
+        )
+        _wait_until(lambda: rig.service.snapshot().web_stream.stream is not None)
+        rig.service.dispatch(PlayWebStream(resume=False))
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+
+        rig.service.dispatch(Previous())
+        cmd_prev = ext.receive(timeout=5.0)
+        assert cmd_prev["type"] == "load_episode"
+        assert "url" not in cmd_prev
+        assert not cmd_prev.get("next_control")
+        assert cmd_prev["episode_number"] == 1
+        ext.send({"v": 1, "type": "switch_status", "id": cmd_prev["id"], "status": "needs_pick"})
+        follow_prev = ext.receive(timeout=5.0)
+        assert follow_prev["type"] == "follow_tab" and follow_prev["active"] is True
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_PICK)
+        rig.service.dispatch(SetVolume(0.65))
+        rig.service.flush()
+        assert rig.service.snapshot().web_stream.phase is WebStreamPhase.NEEDS_PICK
+
+        rig.service.dispatch(CancelWebStreamWait())
+        c_prev = {m["type"]: m for m in (ext.receive(timeout=5.0), ext.receive(timeout=5.0))}
+        assert set(c_prev) == {"cancel_load", "follow_tab"}
+        assert c_prev["follow_tab"]["active"] is False
+
+        # D5: Play() (not PlayWebStream) while DISCONNECTED keeps Autoplay-off queued Ep 8
+        rig.service.dispatch(UpdateSettings(web_stream_auto_next=False))
+        rig.service.flush()
+        ext.send_stream(
+            _stream_payload(upstream, page_url=ep7_url, episode=7, episodes=_three_episodes(7))
+        )
+        _wait_until(
+            lambda: (
+                rig.service.snapshot().web_stream.stream is not None
+                and rig.service.snapshot().web_stream.stream.episode == 7
+            )
+        )
+        rig.service.dispatch(PlayWebStream(resume=False))
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.PLAYING)
+        rig.adapter._loop.call_soon_threadsafe(rig.adapter.simulate_end_of_media)
+        _wait_until(lambda: rig.service.snapshot().web_stream.phase is WebStreamPhase.READY)
+        assert rig.service.snapshot().web_stream.stream is not None
+        assert rig.service.snapshot().web_stream.stream.episode == 8
+
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.DISCONNECTED)
+        )
+        _wait_until(lambda: rig.service.snapshot().state is PlayerState.DISCONNECTED)
+        rig.events.clear()
+        rig.service.dispatch(Play())
+        rig.service.flush()
+        assert any(
+            isinstance(ev, ErrorOccurred) and ev.code == NotConnectedError.code for ev in rig.events
+        )
+        assert rig.service.snapshot().web_stream.stream is not None
+        assert rig.service.snapshot().web_stream.stream.episode == 8
+
+        rig.adapter._loop.call_soon_threadsafe(
+            rig.adapter.emit, ConnectionEvent(ConnectionState.CONNECTED)
+        )
+        _wait_until(lambda: rig.service.snapshot().state is PlayerState.IDLE)
+        rig.service.dispatch(Play())
+        cmd_play_ep8 = ext.receive(timeout=5.0)
+        assert cmd_play_ep8["type"] == "load_episode" and cmd_play_ep8["url"] == ep8_url
+        rig.service.dispatch(CancelWebStreamWait())
+        _ = ext.receive(timeout=5.0)
+    finally:
+        upstream.expire_status = None
+        ext.stop()
+        rig.close()

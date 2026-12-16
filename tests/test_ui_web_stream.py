@@ -14,7 +14,9 @@ from PySide6.QtWidgets import QApplication
 from chromecastplaylist.core.commands import (
     CancelWebStreamWait,
     ClearWebStream,
+    PlayWebEpisode,
     PlayWebStream,
+    ShowEpisodeTab,
     UpdateSettings,
 )
 from chromecastplaylist.core.events import (
@@ -32,6 +34,7 @@ from chromecastplaylist.core.events import (
     QueueEntry,
     QueueState,
     Snapshot,
+    SwitchStep,
     Track,
     TrackKind,
     TrackState,
@@ -470,12 +473,17 @@ def test_episode_list_density_reduce_effects_accessibility_and_context_menu(qtbo
     view.set_reduce_effects(True)
     view.episode_list.grab()
 
-    # Context menu
+    # Context menu (FT2.7 adds "Play episode" first)
     view._open_episode_menu(1, view.mapToGlobal(QPoint(10, 10)))
     assert view._episode_menu is not None
     actions = view._episode_menu.actions()
-    assert [a.text() for a in actions] == ["Open episode page", "Copy page address"]
-    actions[1].trigger()
+    assert [a.text() for a in actions] == [
+        "Play episode",
+        "Open episode page",
+        "Copy page address",
+    ]
+    assert actions[0].isEnabled()
+    actions[2].trigger()
     assert copied == [1]
 
 
@@ -779,6 +787,7 @@ def test_episode_list_keyboard_menu_key(qtbot: Any) -> None:
     qtbot.keyClick(view.episode_list, Qt.Key.Key_Menu)
     assert view._episode_menu is not None
     assert [a.text() for a in view._episode_menu.actions()] == [
+        "Play episode",
         "Open episode page",
         "Copy page address",
     ]
@@ -873,3 +882,205 @@ def test_d5_opened_row_eye_icon_and_poster_aspect_ratio_rule(qtbot: Any, monkeyp
         set_dots.clear()
         view._render_extension(ext)
         assert set_dots == [expected]
+
+
+def test_ft27_w4_steps_w5_show_tab_row_activation_settings_and_player_bar(qtbot: Any) -> None:
+    """FT2.7 desktop UI: W4 3-step indicator, W5/W6b Show tab, row activate, Settings, PlayerBar."""
+    sent: list[object] = []
+    view = WebStreamView(
+        url_provider=lambda i: f"https://streamsite.example/ep/{i}" if i is not None else None
+    )
+    qtbot.addWidget(view)
+    view.commandRequested.connect(sent.append)
+    view.show()
+
+    eps = (
+        WebStreamEpisode(1, "1", "Arrival", current=False, watched=True),
+        WebStreamEpisode(7, "7", "The Quiet Comet", current=False, watched=True),
+        WebStreamEpisode(8, "8", "Eclipse Drill", current=True),
+        WebStreamEpisode(9, "9", "Horizon", current=False),
+    )
+
+    # W4 SWITCHING: 3-step horizontal progress, target episode line, show_tab copy toggle
+    view.show_state(
+        Snapshot(
+            devices=_device_state(),
+            settings=Settings(web_stream_show_tab=True),
+            web_stream=WebStreamState(
+                extension=WebStreamExtension(ExtensionStatus.CONNECTED, "Brave"),
+                stream=_sample_summary(),
+                episodes=eps,
+                up_next=9,
+                up_next_index=3,
+                phase=WebStreamPhase.SWITCHING,
+                target_episode=8,
+                switch_step=SwitchStep.CAPTURING,
+                current_source=PlaybackSource.WEB_STREAM,
+                playing_title="Starfall Academy · S1 E7",
+            ),
+        )
+    )
+    assert view.notice_box.isVisible()
+    assert view.steps_widget.isVisible()
+    assert not view.show_tab_button.isVisible()
+    assert "Episode 8" in view.episode_line.text()
+    assert "Eclipse Drill" in view.episode_line.text()
+    assert view._switch_step_labels[1].property("role") == "body-strong"
+    assert view._switch_step_lines[0].property("wsStepLine") == "done"
+    assert view._switch_step_lines[1].property("wsStepLine") == "open"
+    assert "goes back to the tab you were on" in view.notice_body.text()
+
+    # With web_stream_show_tab=False, notice body says keep the tab open
+    view.show_state(
+        Snapshot(
+            devices=_device_state(),
+            settings=Settings(web_stream_show_tab=False),
+            web_stream=WebStreamState(
+                extension=WebStreamExtension(ExtensionStatus.CONNECTED, "Brave"),
+                stream=_sample_summary(),
+                episodes=eps,
+                phase=WebStreamPhase.SWITCHING,
+                target_episode=8,
+                switch_step=SwitchStep.STARTING,
+                current_source=PlaybackSource.WEB_STREAM,
+            ),
+        )
+    )
+    assert "Keep the episode tab open" in view.notice_body.text()
+    assert view._switch_step_lines[1].property("wsStepLine") == "done"
+
+    # W5 NEEDS_CLICK & W6b NEEDS_TAB: Show the episode tab button emits ShowEpisodeTab()
+    for phase in (WebStreamPhase.NEEDS_CLICK, WebStreamPhase.NEEDS_TAB):
+        sent.clear()
+        view.show_state(
+            Snapshot(
+                devices=_device_state(),
+                web_stream=WebStreamState(
+                    extension=WebStreamExtension(ExtensionStatus.CONNECTED, "Brave"),
+                    stream=_sample_summary(),
+                    episodes=eps,
+                    phase=phase,
+                    target_episode=8,
+                    current_source=PlaybackSource.WEB_STREAM,
+                ),
+            )
+        )
+        assert not view.steps_widget.isVisible()
+        assert view.show_tab_button.isVisible()
+        view.show_tab_button.click()
+        assert sent == [ShowEpisodeTab()]
+
+    # Episode row activation (Enter & double-click & menu "Play episode") + playing-row guard
+    sent.clear()
+    view.show_state(
+        Snapshot(
+            state=PlayerState.PLAYING,
+            devices=_device_state(),
+            web_stream=WebStreamState(
+                extension=WebStreamExtension(ExtensionStatus.CONNECTED, "Brave"),
+                stream=_sample_summary(),
+                episodes=eps,
+                up_next=9,
+                up_next_index=3,
+                phase=WebStreamPhase.PLAYING,
+                current_source=PlaybackSource.WEB_STREAM,
+                playing_title="Starfall Academy · S1 E8",
+            ),
+        )
+    )
+    # Current playing row (index 2): double-click / Enter does nothing, Play episode disabled
+    view.episode_list.setCurrentIndex(view.episode_model.index(2))
+    qtbot.keyClick(view.episode_list, Qt.Key.Key_Return)
+    assert sent == []
+    view._open_episode_menu(2, view.mapToGlobal(QPoint(10, 10)))
+    assert view._episode_menu is not None
+    assert not view._episode_menu.actions()[0].isEnabled()
+
+    # Non-playing row (index 3): Enter & menu Play episode emit PlayWebEpisode(3)
+    view.episode_list.setCurrentIndex(view.episode_model.index(3))
+    qtbot.keyClick(view.episode_list, Qt.Key.Key_Return)
+    assert sent == [PlayWebEpisode(3)]
+    sent.clear()
+    view._open_episode_menu(0, view.mapToGlobal(QPoint(10, 10)))
+    assert view._episode_menu is not None
+    view._episode_menu.actions()[0].trigger()
+    assert sent == [PlayWebEpisode(0)]
+
+    # Play held (reconnecting): activation ignored
+    sent.clear()
+    view.set_play_held(True)
+    view._on_episode_activated(3)
+    assert sent == []
+    view.set_play_held(False)
+
+    # Settings > Web stream: Play next automatically & Show the episode tab briefly
+    s_sent: list[object] = []
+    sview = SettingsView()
+    qtbot.addWidget(sview)
+    sview.commandRequested.connect(s_sent.append)
+    assert sview.tab_of["web_stream_auto_next"] == WEB_STREAM_TAB
+    assert sview.tab_of["web_stream_show_tab"] == WEB_STREAM_TAB
+    sview.show_settings(Settings(web_stream_auto_next=True, web_stream_show_tab=True))
+    assert sview.web_auto_next.isChecked()
+    assert sview.web_show_tab.isChecked()
+    sview.web_auto_next.click()
+    sview.web_show_tab.click()
+    assert s_sent == [
+        UpdateSettings(web_stream_auto_next=False),
+        UpdateSettings(web_stream_show_tab=False),
+    ]
+
+    # PlayerBar: Next/Previous enabled when episodes exist, disabled when empty, status texts match
+    bar = PlayerBar()
+    qtbot.addWidget(bar)
+    playing_with_eps = Snapshot(
+        state=PlayerState.PLAYING,
+        devices=_device_state(),
+        web_stream=WebStreamState(
+            extension=WebStreamExtension(ExtensionStatus.CONNECTED, "Brave"),
+            stream=_sample_summary(),
+            episodes=eps,
+            phase=WebStreamPhase.PLAYING,
+            current_source=PlaybackSource.WEB_STREAM,
+            playing_title="Starfall Academy · S1 E8",
+        ),
+    )
+    bar.show_state(playing_with_eps, UiMemory(), 0.0)
+    assert bar.next_button.isEnabled()
+    assert bar.previous_button.isEnabled()
+    assert not bar.shuffle_button.isEnabled()
+    assert not bar.repeat_button.isEnabled()
+
+    switching_snap = Snapshot(
+        state=PlayerState.IDLE,
+        devices=_device_state(),
+        web_stream=WebStreamState(
+            extension=WebStreamExtension(ExtensionStatus.CONNECTED, "Brave"),
+            stream=_sample_summary(),
+            episodes=eps,
+            phase=WebStreamPhase.SWITCHING,
+            target_episode=9,
+            switch_step=SwitchStep.OPENED,
+            current_source=PlaybackSource.WEB_STREAM,
+            playing_title="Starfall Academy · S1 E8",
+        ),
+    )
+    bar.show_state(switching_snap, UiMemory(), 0.0)
+    assert bar.status.text() == "Loading episode 9..."
+    assert bar.title.full_text == "Starfall Academy · S1 E8"
+
+    waiting_snap = Snapshot(
+        state=PlayerState.IDLE,
+        devices=_device_state(),
+        web_stream=WebStreamState(
+            extension=WebStreamExtension(ExtensionStatus.CONNECTED, "Brave"),
+            stream=_sample_summary(),
+            episodes=eps,
+            phase=WebStreamPhase.NEEDS_CLICK,
+            target_episode=9,
+            current_source=PlaybackSource.WEB_STREAM,
+            playing_title="Starfall Academy · S1 E8",
+        ),
+    )
+    bar.show_state(waiting_snap, UiMemory(), 0.0)
+    assert bar.status.text() == "Waiting for your browser"

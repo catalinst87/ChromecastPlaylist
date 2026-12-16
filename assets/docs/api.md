@@ -156,13 +156,15 @@ Every type of `core/commands.py`. `Fields`: name, `?` when the field has a defau
 | `import_folder` | `path: string`; `playlist_id?: string \| null`; `recursive?: boolean` | `POST /api/load` (`add`, folder) | no: paths |
 | `import_m3u` | `path: string`; `playlist_id?: string \| null` | `POST /api/load` (`add`, M3U) | no: paths |
 | `export_m3u` | `playlist_id: string`; `path: string` | none: it writes a file on the server; the web downloads the playlist instead (7.6) | no: paths |
-| `update_settings` | `audio_languages?: string[] \| null`; `subtitle_languages?: string[] \| null`; `subtitles_enabled?: boolean \| null`; `web_interface_enabled?: boolean \| null`; `resume_on_play?: boolean \| null`; `connect_last_device?: boolean \| null`; `on_quit?: OnQuit \| null`; `theme?: Theme \| null`; `ui_style?: UiStyle \| null`; `video_quality?: VideoQuality \| null`; `hardware_accel?: HardwareAccel \| null`; `ffmpeg_path?: string \| null`; `server_port_first?: integer \| null`; `server_port_last?: integer \| null`; `temp_dir?: string \| null`; `temp_cap_gib?: number \| null`; `web_port?: integer \| null`; `web_bind?: string \| null`; `web_roots?: string[] \| null`; `web_pin?: string \| null`; `subtitle_style?: SubtitleStyle \| null`; `web_stream_autostart?: boolean \| null`; `web_stream_auto_next?: boolean \| null` | `PATCH /api/settings` (allow-list); `POST /api/tracks/subtitle-style` (`subtitle_style` only, 7.8) | allow-list only |
+| `update_settings` | `audio_languages?: string[] \| null`; `subtitle_languages?: string[] \| null`; `subtitles_enabled?: boolean \| null`; `web_interface_enabled?: boolean \| null`; `resume_on_play?: boolean \| null`; `connect_last_device?: boolean \| null`; `on_quit?: OnQuit \| null`; `theme?: Theme \| null`; `ui_style?: UiStyle \| null`; `video_quality?: VideoQuality \| null`; `hardware_accel?: HardwareAccel \| null`; `ffmpeg_path?: string \| null`; `server_port_first?: integer \| null`; `server_port_last?: integer \| null`; `temp_dir?: string \| null`; `temp_cap_gib?: number \| null`; `web_port?: integer \| null`; `web_bind?: string \| null`; `web_roots?: string[] \| null`; `web_pin?: string \| null`; `subtitle_style?: SubtitleStyle \| null`; `web_stream_autostart?: boolean \| null`; `web_stream_auto_next?: boolean \| null`; `web_stream_show_tab?: boolean \| null` | `PATCH /api/settings` (allow-list); `POST /api/tracks/subtitle-style` (`subtitle_style` only, 7.8) | allow-list only |
 | `power_off_now` | none | `POST /api/power/off` | yes |
 | `set_shutdown_after_current` | `enabled: boolean` | `POST /api/power/after-current` | yes |
 | `cancel_pending_shutdown` | none | `POST /api/power/cancel` | yes |
 | `play_web_stream` | `resume?: boolean` | none (added in FT2.8) | yes |
 | `clear_web_stream` | none | none (added in FT2.8) | yes |
 | `cancel_web_stream_wait` | none | none (added in FT2.8) | yes |
+| `play_web_episode` | `index: integer` | none (added in FT2.8) | yes |
+| `show_episode_tab` | none | none (desktop only) | no: desktop only |
 
 Rules that are not visible in the types (the core enforces them; a violation is `invalid_data` unless named):
 
@@ -459,6 +461,11 @@ Every stable code of `core/errors.py` with its user text (`USER_TEXT`, one table
 | `webstream_relay_failed` | The web stream stopped answering. Try again, or send it again from your browser. |
 | `webstream_no_video` | The web stream sent no picture. Send it again from your browser. |
 | `webstream_not_ready` | There is no web stream to play. Send one from your browser. |
+| `webstream_extension_off` | Send to app is off in your browser. Turn it on in the extension's panel to load episodes. |
+| `webstream_browser_closed` | Open your browser to continue. The episode loads when the extension connects. |
+| `webstream_needs_click` | Press play in your browser. Casting continues when the video starts. |
+| `webstream_episode_timeout` | The next episode did not start in your browser in time. Start it on the page and press Send to app. |
+| `webstream_no_next` | This was the last episode in the list. |
 
 An unknown code (a newer server, a bug) is shown as "Something went wrong." (`GENERIC_TEXT`).
 
@@ -786,6 +793,7 @@ The web view: `ffmpeg_path`, `temp_dir`, `web_roots`, `web_bind` and `web_port` 
 | `subtitle_style` | `SubtitleStyle` | editable (send the whole style) |
 | `web_stream_autostart` | `boolean` | start playing a sent web stream when the TV is idle (desktop-only) |
 | `web_stream_auto_next` | `boolean` | editable |
+| `web_stream_show_tab` | `boolean` | briefly show the episode tab when switching episodes (desktop-only) |
 
 ### Object: SubtitleStyle
 

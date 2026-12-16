@@ -326,6 +326,12 @@ async def test_an_empty_profile_id_clears_only_over_rest(client: TestClient) -> 
             "command_not_allowed",
             None,
         ),
+        ({"v": 1, "type": "show_episode_tab"}, NOT_ALLOWED, None),
+        (
+            {"v": 1, "type": "update_settings", "web_stream_show_tab": False},
+            "setting_not_allowed",
+            "web_stream_show_tab",
+        ),
         (
             {"v": 1, "type": "update_settings", "ffmpeg_path": "/bin/sh"},
             "setting_not_allowed",

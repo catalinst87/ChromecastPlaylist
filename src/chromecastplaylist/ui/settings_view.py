@@ -452,7 +452,7 @@ class SettingsView(QWidget):
         )
         self.extension: ExtensionState = ExtensionState()
 
-        # Web stream > Playback (FT2.6, design 4.6)
+        # Web stream > Playback (FT2.6, FT2.7, design 4.6)
         self.web_autostart = QCheckBox(_tr("Start playing on the TV"))
         autostart_hint = QLabel(
             _tr("Only when nothing else plays. Otherwise it waits in Web stream.")
@@ -464,11 +464,39 @@ class SettingsView(QWidget):
         autostart_box.setSpacing(SPACING["s1"])
         autostart_box.addWidget(self.web_autostart)
         autostart_box.addWidget(autostart_hint)
+
+        self.web_auto_next = QCheckBox(_tr("Play next automatically"))
+        auto_next_hint = QLabel(_tr("The browser loads the next episode and the TV plays it."))
+        auto_next_hint.setProperty("role", "caption")
+        auto_next_hint.setWordWrap(True)
+        auto_next_box = QVBoxLayout()
+        auto_next_box.setContentsMargins(0, 0, 0, 0)
+        auto_next_box.setSpacing(SPACING["s1"])
+        auto_next_box.addWidget(self.web_auto_next)
+        auto_next_box.addWidget(auto_next_hint)
+
+        self.web_show_tab = QCheckBox(_tr("Show the episode tab briefly"))
+        show_tab_hint = QLabel(
+            _tr(
+                "Some players load only while visible. Your browser goes back to your tab after"
+                " 2-3 seconds."
+            )
+        )
+        show_tab_hint.setProperty("role", "caption")
+        show_tab_hint.setWordWrap(True)
+        show_tab_box = QVBoxLayout()
+        show_tab_box.setContentsMargins(0, 0, 0, 0)
+        show_tab_box.setSpacing(SPACING["s1"])
+        show_tab_box.addWidget(self.web_show_tab)
+        show_tab_box.addWidget(show_tab_hint)
+
         self._section(
             WEB_STREAM_TAB,
             _tr("Playback"),
             [
                 ("web_stream_autostart", _tr("When you send a video"), _hinted(autostart_box)),
+                ("web_stream_auto_next", _tr("When an episode ends"), _hinted(auto_next_box)),
+                ("web_stream_show_tab", _tr("Loading the next episode"), _hinted(show_tab_box)),
             ],
         )
 
@@ -640,6 +668,8 @@ class SettingsView(QWidget):
         check(self.subtitles, "subtitles_enabled")
         check(self.web_enabled, "web_interface_enabled")
         check(self.web_autostart, "web_stream_autostart")
+        check(self.web_auto_next, "web_stream_auto_next")
+        check(self.web_show_tab, "web_stream_show_tab")
         combo(self.on_quit, "on_quit")
         combo(self.quality, "video_quality")
         combo(self.hardware, "hardware_accel")
@@ -735,6 +765,8 @@ class SettingsView(QWidget):
         self.subtitles.setChecked(s.subtitles_enabled)
         self.web_enabled.setChecked(s.web_interface_enabled)
         self.web_autostart.setChecked(s.web_stream_autostart)
+        self.web_auto_next.setChecked(s.web_stream_auto_next)
+        self.web_show_tab.setChecked(s.web_stream_show_tab)
         for box, value in (
             (self.on_quit, s.on_quit),
             (self.quality, s.video_quality),
