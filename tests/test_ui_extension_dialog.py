@@ -15,13 +15,17 @@ from typing import Any
 import aiohttp
 import pytest
 from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QFont, QFontMetrics
+from PySide6.QtWidgets import QApplication, QLabel
 
 from chromecastplaylist.core import tempspace
 from chromecastplaylist.core.extension_listener import ExtensionListener, PairRequest
 from chromecastplaylist.core.service import CoreService
+from chromecastplaylist.core.settings import Theme, UiStyle
 from chromecastplaylist.ui.bridge import CoreBridge
 from chromecastplaylist.ui.extension_dialog import PairDialog, spaced_code
 from chromecastplaylist.ui.main_window import MainWindow
+from chromecastplaylist.ui.theme import apply_theme, current_style, set_current_style
 from helpers.ui import Core  # type: ignore[import-not-found]
 
 ORIGIN = "chrome-extension://" + "c" * 32
@@ -220,3 +224,40 @@ def test_escape_in_the_dialog_does_not_allow(qtbot: Any, rig: tuple[MainWindow, 
     assert win.pair_dialog is None
     state = win.bridge.extension_state()
     assert state is not None and state.browser is None
+
+
+@pytest.mark.parametrize("style", [UiStyle.DEFAULT, UiStyle.GLASS])
+@pytest.mark.parametrize("theme", [Theme.LIGHT, Theme.DARK])
+@pytest.mark.parametrize("point_size", [0, 16])  # 0: the default font; 16: a larger system font
+def test_the_code_shows_its_full_height_in_every_theme(
+    qtbot: Any, style: UiStyle, theme: Theme, point_size: int
+) -> None:
+    """BF7.1.1: the word-wrapped labels report a minimum height measured at a wider width, so the
+    dialog's minimum was below what it needs and a window manager could squeeze the padded code
+    label to a thin band. The dialog now keeps the height it needs at its fixed width."""
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    prev_sheet, prev_palette, prev_font = app.styleSheet(), app.palette(), app.font()
+    prev_style = current_style()
+    try:
+        if point_size:
+            font = QFont(app.font())
+            font.setPointSize(point_size)
+            app.setFont(font)
+        apply_theme(app, theme, style)
+        dialog = PairDialog(PairRequest("Chrome", "K7P4QZ", replaces="Brave"))
+        qtbot.addWidget(dialog)
+        dialog.show()
+        qtbot.waitExposed(dialog)
+        dialog.resize(dialog.width(), 120)  # a window manager offering less room
+        qtbot.wait(10)
+        label = dialog.code_label
+        assert label.contentsRect().height() >= QFontMetrics(label.font()).height()
+        for child in dialog.findChildren(QLabel):
+            if child.text():
+                assert child.height() >= child.minimumSizeHint().height()
+    finally:
+        app.setStyleSheet(prev_sheet)
+        app.setPalette(prev_palette)
+        app.setFont(prev_font)
+        set_current_style(prev_style)

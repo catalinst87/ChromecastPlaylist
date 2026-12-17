@@ -78,6 +78,13 @@ file served while ffmpeg still writes it; a complete file uses :data:`FASTSTART_
 a complete fragmented file too: the 2026-11-16 "never played" run was TS-AAC without
 ``delay_moov`` (M2.1 decision 7), not the fragmented layout."""
 
+RELAY_FRAGMENT_US = "2000000"
+"""``-frag_duration`` (microseconds) for a fragmented MP4 read from the loopback relay (BF7.1.2).
+A copied video keeps the source's keyframe interval, so ``frag_keyframe`` alone makes one fragment
+per source GOP (often 4-10 s on HLS sites), and a relayed output grows only at network speed. A Gen1
+never advanced on a growing output with 8 s fragments and played with 2 s ones (M2.4 run 10), so a
+relayed output also cuts a fragment once it holds 2 s, keyframe or not."""
+
 FASTSTART_MP4 = "+faststart"
 """MP4 for a complete file: ffmpeg moves the moov to the front when it finishes, so the file is
 only complete once ffmpeg has exited (``remux`` returns after that)."""
@@ -173,9 +180,15 @@ def _input_args(
 
 
 def _output_args(
-    muxer: _Muxer, output: Path | None, *, fragmented: bool, delay_moov: bool
+    muxer: _Muxer,
+    output: Path | None,
+    *,
+    fragmented: bool,
+    delay_moov: bool,
+    source: Path | str,
 ) -> list[str]:
-    """Output options; ``output=None`` writes to stdout, always fragmented (a pipe cannot seek)."""
+    """Output options; ``output=None`` writes to stdout, always fragmented (a pipe cannot seek).
+    A fragmented MP4 from a relay URL (``source`` not a Path) gets :data:`RELAY_FRAGMENT_US`."""
     extra = muxer.extra
     fragmented = fragmented or output is None
     if muxer.format == "mp4":
@@ -183,6 +196,8 @@ def _output_args(
         if fragmented and delay_moov:
             flags += "+delay_moov"
         extra = ("-movflags", flags)
+        if fragmented and not isinstance(source, Path):
+            extra += ("-frag_duration", RELAY_FRAGMENT_US)
     target = PIPE_OUTPUT if output is None else paths.tool_arg(output)
     return ["-sn", *extra, "-f", muxer.format, target]
 
@@ -222,7 +237,9 @@ def build_remux_command(
     if muxer.format == "mp4" and plan.audio_index is not None and codec == "aac":
         argv += ["-bsf:a", "aac_adtstoasc"]
     delay = plan.audio_index is not None and codec in DELAYED_MOOV_AUDIO
-    return argv + _output_args(muxer, output, fragmented=fragmented, delay_moov=delay)
+    return argv + _output_args(
+        muxer, output, fragmented=fragmented, delay_moov=delay, source=source
+    )
 
 
 AUDIO_SAMPLE_RATE = "48000"
@@ -257,7 +274,9 @@ def build_audio_transcode_command(
     muxer = _muxer(plan, PlayMode.AUDIO_TRANSCODE)
     argv = [*_input_args(ffmpeg, source, plan), "-c:v", "copy", *_audio_encode_args(plan)]
     delay = plan.audio_codec.lower() in DELAYED_MOOV_AUDIO
-    return argv + _output_args(muxer, output, fragmented=fragmented, delay_moov=delay)
+    return argv + _output_args(
+        muxer, output, fragmented=fragmented, delay_moov=delay, source=source
+    )
 
 
 def _audio_encode_args(plan: PlayPlan) -> list[str]:
@@ -347,7 +366,9 @@ def build_video_transcode_command(
         codec = plan.audio_codec.lower()
         argv += _audio_encode_args(plan)
     delay = plan.audio_index is not None and codec in DELAYED_MOOV_AUDIO
-    return argv + _output_args(muxer, output, fragmented=fragmented, delay_moov=delay)
+    return argv + _output_args(
+        muxer, output, fragmented=fragmented, delay_moov=delay, source=source
+    )
 
 
 def _burn_stream(plan: PlayPlan, subtitles: Sequence[SubtitleStream]) -> SubtitleStream | None:

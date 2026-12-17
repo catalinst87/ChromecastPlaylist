@@ -2,6 +2,7 @@
 
 import asyncio
 import gzip
+import itertools
 import logging
 import shutil
 import socket
@@ -19,6 +20,7 @@ from hypothesis import strategies as st
 
 from chromecastplaylist.core import decision, devices, probe, transcode
 from chromecastplaylist.core import logging as cc_logging
+from chromecastplaylist.core.cast_adapter import DeviceInfo
 from chromecastplaylist.core.errors import (
     InvalidDataError,
     ProbeError,
@@ -56,6 +58,8 @@ from chromecastplaylist.core.relay import (
     validate_headers,
     validate_upstream_url,
 )
+from chromecastplaylist.core.seek import RestartingStream
+from chromecastplaylist.core.server import MediaServer, PortRange, content_type_for
 from chromecastplaylist.core.webstream import (
     AudioRendition,
     CapturedStream,
@@ -64,6 +68,7 @@ from chromecastplaylist.core.webstream import (
     StreamMetadata,
     StreamVariant,
 )
+from fake_cast import FakeCastAdapter
 
 ROOT = Path(__file__).resolve().parent.parent
 WEBSTREAM_MEDIA = ROOT / "tests" / "media" / "webstream"
@@ -611,6 +616,68 @@ def test_protocol_whitelist_only_for_relay_urls_and_token_redacted(
         msg = rec.getMessage()
         assert "SUPERSECRETTOKEN123" not in msg
         assert "token=***" in msg
+
+
+def test_relay_fragmented_commands_cut_2s_fragments_and_local_ones_do_not() -> None:
+    """BF7.1.2: every fragmented MP4 command read from a relay URL carries
+    ``-frag_duration 2000000`` next to ``-movflags`` (remux, audio and video transcode, the
+    stdout pipe, and after ``with_start``); local files and non-fragmented outputs never do."""
+    relay_url = "http://127.0.0.1:43210/r/master.m3u8?token=T"
+    local = Path("/m/a.mkv")
+    remux = PlayPlan(mode=PlayMode.REMUX, container="mp4", video_index=0, audio_index=1)
+    audio = PlayPlan(
+        mode=PlayMode.AUDIO_TRANSCODE,
+        container="mp4",
+        video_index=0,
+        audio_index=1,
+        audio_codec="aac",
+        audio_channels=2,
+    )
+    video = PlayPlan(
+        mode=PlayMode.VIDEO_TRANSCODE,
+        container="mp4",
+        video_index=0,
+        audio_index=1,
+        video_codec="h264",
+        audio_codec="copy",
+    )
+
+    def builds(source: Path | str, out: Path | None, frag: bool) -> list[list[str]]:
+        return [
+            transcode.build_remux_command(
+                "ffmpeg", source, out, remux, audio_source_codec="aac", fragmented=frag
+            ),
+            transcode.build_audio_transcode_command("ffmpeg", source, out, audio, fragmented=frag),
+            transcode.build_video_transcode_command(
+                "ffmpeg", source, out, video, audio_source_codec="aac", fragmented=frag
+            ),
+        ]
+
+    def frag_option(argv: list[str]) -> str | None:
+        if "-frag_duration" not in argv:
+            return None
+        at = argv.index("-frag_duration")
+        assert argv[at - 2] == "-movflags"  # an output option, after the movflags
+        assert at > argv.index("-i")
+        return argv[at + 1]
+
+    relayed = builds(relay_url, Path("/t/o.mp4"), True) + builds(relay_url, None, False)
+    for argv in relayed:
+        assert frag_option(argv) == "2000000" == transcode.RELAY_FRAGMENT_US
+        assert "frag_keyframe" in argv[argv.index("-movflags") + 1]
+        started = transcode.with_start(argv, 125.5)
+        assert frag_option(started) == "2000000"
+        assert started.index("-ss") < started.index("-i")
+        assert "delay_moov" in started[started.index("-movflags") + 1]
+
+    for argv in (
+        builds(local, Path("/t/o.mp4"), True)
+        + builds(local, None, False)
+        + builds(local, Path("/t/o.mp4"), False)
+        + builds(relay_url, Path("/t/o.mp4"), False)  # a complete (faststart) file
+    ):
+        assert "-frag_duration" not in argv
+        assert "-frag_duration" not in transcode.with_start(argv, 30.0)
 
 
 # ---- HTTP integration tests with fake upstream ----------------------------------------------
@@ -2963,3 +3030,157 @@ async def test_relay_dynamic_master_prod_ssrf_and_failed_pick_leave_state_none(
                 assert session.picked_audio is None
     finally:
         await relay_prod.stop()
+
+
+def _top_level_boxes(data: bytes) -> list[str]:
+    """The top-level ISO BMFF box types of ``data`` (stops at a truncated box)."""
+    boxes: list[str] = []
+    pos = 0
+    while pos + 8 <= len(data):
+        size = int.from_bytes(data[pos : pos + 4], "big")
+        if size < 8 or pos + size > len(data):
+            break
+        boxes.append(data[pos + 4 : pos + 8].decode("latin-1"))
+        pos += size
+    return boxes
+
+
+def _children(data: bytes, start: int, end: int) -> dict[str, list[tuple[int, int]]]:
+    """``{type: [(payload_start, box_end)]}`` for the ISO BMFF boxes in ``data[start:end]``."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    pos = start
+    while pos + 8 <= end:
+        size = int.from_bytes(data[pos : pos + 4], "big")
+        if size < 8 or pos + size > end:
+            break
+        out.setdefault(data[pos + 4 : pos + 8].decode("latin-1"), []).append((pos + 8, pos + size))
+        pos += size
+    return out
+
+
+def _fragment_seconds(data: bytes) -> dict[str, list[float]]:
+    """Per handler (``vide``/``soun``): the media seconds each ``moof`` holds, from the ``tfdt``
+    of consecutive fragments (the last fragment, without a successor, is left out)."""
+    top = _children(data, 0, len(data))
+    tracks: dict[int, tuple[str, int]] = {}
+    for t0, t1 in _children(data, *top["moov"][0]).get("trak", []):
+        trak = _children(data, t0, t1)
+        tkhd = trak["tkhd"][0][0]
+        track_id = int.from_bytes(data[tkhd + 12 : tkhd + 16], "big")  # version 0
+        if data[tkhd] == 1:
+            track_id = int.from_bytes(data[tkhd + 20 : tkhd + 24], "big")
+        mdia = _children(data, *trak["mdia"][0])
+        mdhd = mdia["mdhd"][0][0]
+        at = mdhd + (20 if data[mdhd] == 1 else 12)
+        handler = data[mdia["hdlr"][0][0] + 8 : mdia["hdlr"][0][0] + 12].decode("latin-1")
+        tracks[track_id] = (handler, int.from_bytes(data[at : at + 4], "big"))
+    starts: dict[int, list[int]] = {}
+    for m0, m1 in top.get("moof", []):
+        for f0, f1 in _children(data, m0, m1).get("traf", []):
+            traf = _children(data, f0, f1)
+            tid = int.from_bytes(data[traf["tfhd"][0][0] + 4 : traf["tfhd"][0][0] + 8], "big")
+            tfdt = traf["tfdt"][0][0]
+            width = 8 if data[tfdt] == 1 else 4
+            starts.setdefault(tid, []).append(
+                int.from_bytes(data[tfdt + 4 : tfdt + 4 + width], "big")
+            )
+    return {
+        tracks[tid][0]: [(b - a) / tracks[tid][1] for a, b in itertools.pairwise(s)]
+        for tid, s in starts.items()
+    }
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="needs ffmpeg/ffprobe")
+async def test_e2e_long_gop_stream_is_served_in_short_fragments_from_the_media_server(
+    tmp_path: Path,
+) -> None:
+    """BF7.1.2: a relayed HLS stream whose keyframes are 5 s apart (HLS sites often cut segments
+    at 4-10 s keyframes) reaches the device as a growing fMP4 in fragments of at most about 2 s.
+    Before the fix the copy made one fragment per source GOP; a Gen1 never advances on a growing
+    output with 8 s fragments (M2.4 run 10). Real relay, ffprobe, ffmpeg, RestartingStream and
+    MediaServer; only the Chromecast is a fake, and the test fetches the LOAD URL as it would."""
+    hls_dir = tmp_path / "hls"
+    hls_dir.mkdir()
+    made = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=12",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "-g", "120", "-keyint_min", "120", "-sc_threshold", "0",
+        "-c:a", "aac", "-b:a", "64k",
+        "-f", "hls", "-hls_time", "5", "-hls_playlist_type", "vod",
+        "-hls_segment_filename", str(hls_dir / "seg%d.ts"), str(hls_dir / "index.m3u8"),
+    )  # fmt: skip
+    assert await asyncio.wait_for(made.wait(), 60.0) == 0
+
+    async def serve(req: web.Request) -> web.StreamResponse:
+        target = hls_dir / req.match_info["name"]
+        return web.Response(body=target.read_bytes()) if target.is_file() else web.HTTPNotFound()
+
+    up_runner, up_port = await _start_fake_upstream([("GET", "/{name}", serve)])
+    relay = LoopbackRelay(RelayConfig(allow_private_upstreams=True))  # production pacing
+    server = MediaServer("127.0.0.1", PortRange(20900, 20999), allowed_ips=["127.0.0.1"])
+    cast = FakeCastAdapter()
+    stream: RestartingStream | None = None
+    try:
+        await relay.start()
+        server_port = await server.start()
+        session = relay.register(
+            _make_stream(
+                kind=StreamKind.HLS_MEDIA, master_url=f"http://127.0.0.1:{up_port}/index.m3u8"
+            ),
+            profile=devices.GEN1_2,
+        )
+        info = await probe.probe_relay(session.media_url)
+        plan = decision.plan(info, devices.GEN1_2, decision.PlanChoices(allow_direct=False))
+        assert plan.mode is PlayMode.REMUX
+        codec = transcode.planned_audio_codec(info, plan)
+        stream = RestartingStream(
+            cast,
+            server,
+            plan,
+            lambda out: transcode.build_remux_command(
+                "ffmpeg", session.media_url, out, plan, audio_source_codec=codec, fragmented=True
+            ),
+            content_type=content_type_for(plan.container, has_video=True),
+            duration=info.duration,
+            out_dir=tmp_path,
+        )
+        await cast.connect(DeviceInfo("dev-1", "Living Room", "127.0.0.1", 8009, "Chromecast"))
+        await stream.start(0.0)
+        load = cast.loads[-1]
+        # The device gets the media server's URL, never the loopback relay's.
+        assert load.url.startswith(f"http://127.0.0.1:{server_port}/")
+        assert not is_relay_url(load.url)
+        assert load.content_type == "video/mp4"
+
+        async with (
+            aiohttp.ClientSession() as client,
+            client.get(load.url, headers={"Range": "bytes=0-"}) as resp,
+        ):
+            assert resp.status == 200  # the Gen1 contract for a growing output: chunked, no ranges
+            assert resp.headers["Content-Type"] == "video/mp4"
+            assert resp.headers["Accept-Ranges"] == "none"
+            assert resp.headers["Access-Control-Allow-Origin"] == "*"
+            assert "Content-Length" not in resp.headers
+            body = await asyncio.wait_for(resp.read(), 60.0)
+
+        boxes = _top_level_boxes(body)
+        assert boxes[:3] == ["ftyp", "moov", "moof"]
+        assert boxes.count("moof") >= 6, boxes  # 12 s in fragments of at most about 2 s (was 3)
+        # Every complete fragment holds at most about 2 s of media (the old copy: one 5 s GOP).
+        spans = _fragment_seconds(body)
+        assert set(spans) == {"vide", "soun"}, spans
+        for handler, seconds in spans.items():
+            assert seconds and max(seconds) <= 2.1, (handler, seconds)
+        served = tmp_path / "served.mp4"
+        served.write_bytes(body)
+        served_info = await probe.probe(served)
+        # Device-profile check: the Gen1 takes the served output as it is.
+        assert decision.plan(served_info, devices.GEN1_2).mode is PlayMode.DIRECT
+    finally:
+        if stream is not None:
+            await stream.stop()
+        await server.stop()
+        await relay.stop()
+        await up_runner.cleanup()

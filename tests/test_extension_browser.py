@@ -484,6 +484,74 @@ def test_portrait_img_near_title_is_picked_over_header_image(
     assert (stream.poster.width, stream.poster.height) == (200, 300)
 
 
+def test_cover_hints_pick_the_small_cover_over_larger_decoys(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """BF7.1.3: a 68x102 object-cover image with a /cover/ src path (the reported miruro markup)
+    wins over a larger portrait near the title, a wide object-cover banner and og:image."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+
+    page = ctx.new_page()
+    page.goto(f"{fixture_site.site_origin}/watch/cover-hint")
+    btn = page.locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+
+    stream = listener.listener.last_stream
+    assert stream is not None
+    assert stream.metadata.title == "Harbor Lights"
+    assert stream.poster is not None
+    assert stream.poster.source == "img"
+    assert (stream.poster.width, stream.poster.height) == (230, 326)
+
+
+@pytest.mark.parametrize(
+    ("case", "source", "size"),
+    [
+        ("wide-class", "img", (210, 315)),
+        ("tiny-natural", "img", (210, 315)),
+        ("nearest", "img", (220, 330)),
+        ("regions", "img", (210, 315)),
+        ("no-segment", "og", None),
+        ("path-only", "img", (248, 372)),
+        ("jsonld", "jsonld", None),
+        ("hidden", "img", (210, 315)),
+    ],
+)
+def test_cover_hint_decoys_do_not_win(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+    case: str,
+    source: str,
+    size: tuple[int, int] | None,
+) -> None:
+    """BF7.1.3 boundaries: a hint never bypasses the portrait, natural-size, visibility and
+    region checks; the class tier comes before the path tier and the nearest image wins in a
+    tier; only a real ``cover``/``covers`` path segment counts; JSON-LD stays first."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+
+    page = ctx.new_page()
+    page.goto(f"{fixture_site.site_origin}/watch/cover-decoys/{case}")
+    btn = page.locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+
+    stream = listener.listener.last_stream
+    assert stream is not None and stream.poster is not None
+    assert stream.poster.source == source
+    if size is not None:
+        assert (stream.poster.width, stream.poster.height) == size
+
+
 def test_drm_hls_and_encrypted_video_are_refused_and_never_sent(
     panel: Page,
     listener: Listener,

@@ -7,7 +7,7 @@ The code exists only here and in the panel: never in an event, the snapshot, a l
 """
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QShowEvent
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from chromecastplaylist.core.extension_listener import PairRequest
@@ -103,6 +103,14 @@ class PairDialog(QDialog):
         column.addWidget(caption)
         column.addSpacing(SPACING["s2"])
         column.addLayout(buttons)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        # The word-wrapped labels report their minimum at a wider width than the dialog's, so the
+        # layout minimum is too small and a window manager could squeeze the padded code label to
+        # a thin band (BF7.1.1). Pin the height the layout needs at the fixed width.
+        self.ensurePolished()
+        self.setFixedHeight(self.heightForWidth(DIALOG_WIDTH))
+        super().showEvent(event)
 
     def changeEvent(self, event: QEvent) -> None:
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):

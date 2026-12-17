@@ -87,6 +87,54 @@ def _mime_for(path: Path) -> str:
     return guessed or "application/octet-stream"
 
 
+# BF7.1.3 decoys: each case's body after the <h1>; the expected poster is named in the test.
+COVER_DECOYS: dict[str, str] = {
+    # A cover class on a wide image is not a cover: the plain portrait near the title wins.
+    "wide-class": """
+    <img src="/img/a/plain.png?s=210x315" width="140" height="210">
+    <img class="w-full object-cover" src="/img/a/wide.png?s=480x270" width="320" height="180">""",
+    # A cover class on an image too small in natural size is skipped.
+    "tiny-natural": """
+    <img src="/img/a/plain.png?s=210x315" width="140" height="210">
+    <img class="object-cover" src="/img/a/tiny.png?s=100x150" width="68" height="102">""",
+    # Class tier before path tier; within the class tier the image nearest the title wins.
+    "nearest": """
+    <img src="/img/x/covers/p.png?s=250x375" width="68" height="102">
+    <img class="cover-near" src="/img/a/near.png?s=220x330" width="68" height="102">
+    <img src="/img/a/plain.png?s=210x315" width="200" height="300">
+    <div style="margin-top: 900px">
+      <img class="cover-far" src="/img/a/far.png?s=240x360" width="200" height="300">
+    </div>""",
+    # Cover-classed portraits in header/nav/aside/footer or over the player never count.
+    "regions": """
+    <div style="position: relative">
+      <img class="cover" src="/img/a/over.png?s=248x372" width="68" height="102"
+           style="position: absolute; left: 20px; top: -240px; z-index: 2">
+    </div>
+    <img src="/img/a/plain.png?s=210x315" width="140" height="210">
+    <header><img class="cover" src="/img/a/h.png?s=241x361" width="68" height="102"></header>
+    <nav><img class="cover" src="/img/a/n.png?s=242x363" width="68" height="102"></nav>
+    <aside><img class="cover" src="/img/a/s.png?s=244x366" width="68" height="102"></aside>
+    <footer><img class="cover" src="/img/a/f.png?s=246x369" width="68" height="102"></footer>""",
+    # /discover/, /recover/ and a file named cover.png are not "cover" path segments.
+    "no-segment": """
+    <img src="/img/discover/a.png?s=241x361" width="60" height="90">
+    <img src="/img/recover/b.png?s=242x363" width="60" height="90">
+    <img src="/img/x/cover.png?s=244x366" width="60" height="90">""",
+    # A small image under a /covers/ segment is a cover (path tier) and beats og:image.
+    "path-only": """
+    <img src="/img/x/covers/c.png?s=248x372" width="60" height="90">""",
+    # JSON-LD still comes before any hint.
+    "jsonld": """
+    <img class="object-cover" src="/img/a/near.png?s=220x330" width="68" height="102">""",
+    # A hidden (display: none) cover is skipped.
+    "hidden": """
+    <img class="cover" src="/img/a/hidden.png?s=250x375" width="68" height="102"
+         style="display: none">
+    <img src="/img/a/plain.png?s=210x315" width="140" height="210">""",
+}
+
+
 class FixtureSite:
     """Two-origin aiohttp test site running on its own daemon asyncio thread."""
 
@@ -120,6 +168,9 @@ class FixtureSite:
         site_app.router.add_get("/watch/drm-eme", self._drm_eme_page)
         site_app.router.add_get("/watch/fullscreen", self._fullscreen_page)
         site_app.router.add_get("/watch/portrait-img", self._portrait_img_page)
+        site_app.router.add_get("/watch/cover-hint", self._cover_hint_page)
+        site_app.router.add_get("/img/{path:.+}", self._serve_cover_image)
+        site_app.router.add_get("/watch/cover-decoys/{case}", self._cover_decoys_page)
         site_app.router.add_get("/watch/polled-ad-flood", self._polled_ad_flood_page)
         site_app.router.add_get("/watch/iframe-nav", self._iframe_nav_page)
         site_app.router.add_get("/watch/edge-cases", self._edge_cases_page)
@@ -416,6 +467,80 @@ class FixtureSite:
     <img id="cover" src="/media/poster_portrait.png" width="140" height="210" alt="cover">
     <video id="v" width="640" height="360" src="/media/plain.mp4"
          muted autoplay playsinline controls></video>
+  </main>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _cover_hint_page(self, _request: web.Request) -> web.Response:
+        # Shaped like the miruro watch page of BF7: the show's cover is shown small (68x102) with
+        # Tailwind's object-cover class and an AniList-like /cover/ src path; larger portrait
+        # decoys sit nearer the title, a wide object-cover banner and a small /discover/ image
+        # must not count as covers, and og:image is a wide still.
+        html = """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"><title>Harbor Lights - Episode 11</title>
+  <meta property="og:image" content="/media/poster_wide.png">
+</head>
+<body>
+  <main>
+    <h1>Harbor Lights</h1>
+    <img id="decoy" src="/media/poster_portrait.png" width="140" height="210" alt="">
+    <img class="w-full object-cover" src="/img/banner/wide.png" width="320" height="180" alt="">
+    <img src="/img/discover/tall.png" width="60" height="90" alt="">
+    <video id="v" width="640" height="360" src="/media/plain.mp4"
+         muted autoplay playsinline controls></video>
+    <div style="margin-top: 400px">
+      <img src="/img/file/anilistcdn/media/anime/cover/large/bx172192.png" alt=""
+           width="68" height="102" loading="lazy" decoding="async"
+           class="size-full object-cover svelte-1sw9d0m">
+    </div>
+  </main>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _serve_cover_image(self, request: web.Request) -> web.Response:
+        from script_modules import load_script
+
+        mf = load_script("make_fixtures")
+        path = request.match_info["path"]
+        sizes = {"banner/wide.png": (480, 270), "discover/tall.png": (260, 390)}
+        size = sizes.get(path, (230, 326))
+        if "s" in request.query:  # ?s=WxH: a distinct natural size to tell images apart
+            w, h = request.query["s"].split("x")
+            size = (int(w), int(h))
+        return web.Response(
+            body=mf.png_bytes(*size, (40, 120, 200)),
+            headers={"Content-Type": "image/png", "Access-Control-Allow-Origin": "*"},
+        )
+
+    async def _cover_decoys_page(self, request: web.Request) -> web.Response:
+        case = request.match_info["case"]
+        body = COVER_DECOYS.get(case)
+        if body is None:
+            raise web.HTTPNotFound()
+        ld = ""
+        if case == "jsonld":
+            ld = (
+                '<script type="application/ld+json">{"@context": "https://schema.org",'
+                ' "@type": "TVSeries", "name": "Harbor Lights",'
+                ' "image": "/media/poster_portrait.png"}</script>'
+            )
+        html = f"""<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"><title>Harbor Lights - Episode 2</title>
+  <meta property="og:image" content="/media/poster_wide.png">
+  <style>img, video {{ display: block; }}</style>
+  {ld}
+</head>
+<body>
+  <main>
+    <h1>Harbor Lights</h1>
+    <video id="v" width="640" height="360" src="/media/plain.mp4"
+         muted autoplay playsinline controls></video>{body}
   </main>
 </body>
 </html>"""

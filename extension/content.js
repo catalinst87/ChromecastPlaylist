@@ -980,7 +980,7 @@
       if (hasType(node, "tvepisode")) push(imageUrlFromLd(node.image), "jsonld");
     }
 
-    // 2. Largest portrait <img> near the title (design 4.3a)
+    // 2-4. <img> rules near the title (design 4.3a)
     const lowerTitle = (seriesTitle || "").toLowerCase();
     const headings = [...document.querySelectorAll("h1, h2, h3")].filter((el) => {
       const r = el.getBoundingClientRect();
@@ -1019,6 +1019,18 @@
       return false;
     };
 
+    // Cover hints (BF7.1.3): "cover" in the class or id, then a "cover" segment in the src path.
+    // A class like Tailwind's object-cover is common, so hinted images still pass the portrait and
+    // natural-size checks; only the rendered-size minimum is dropped (sites show covers small).
+    const coverPath = (src) => {
+      try {
+        return /(^|\/)covers?(\/|$)/i.test(new URL(src, location.href).pathname);
+      } catch {
+        return false;
+      }
+    };
+    const classHinted = [];
+    const pathHinted = [];
     const imgCandidates = [];
     for (const img of document.querySelectorAll("img")) {
       const src = img.currentSrc || img.src;
@@ -1031,18 +1043,33 @@
       const ratio = nw / nh;
       if (ratio < 0.55 || ratio > 0.8) continue;
       const r = img.getBoundingClientRect();
-      if (r.width < 80 || r.height < 110) continue;
+      if (r.width < 1 || r.height < 1) continue;
       const cx = r.left + r.width / 2 + window.scrollX;
       const cy = r.top + r.height / 2 + window.scrollY;
-      let dist = 0;
+      const dist = titleCenter
+        ? Math.hypot(cx - titleCenter.x, cy - titleCenter.y)
+        : r.top + window.scrollY;
+      const hint = /cover/i.test(`${img.getAttribute("class") || ""} ${img.id || ""}`)
+        ? classHinted
+        : coverPath(src)
+          ? pathHinted
+          : null;
+      if (hint) {
+        hint.push({ url: src, dist });
+        continue;
+      }
+      if (r.width < 80 || r.height < 110) continue;
       if (titleCenter) {
-        dist = Math.hypot(cx - titleCenter.x, cy - titleCenter.y);
         if (dist > 600) continue;
-      } else {
-        if (!img.closest("main, [role=main]") || r.top + window.scrollY > 1200) continue;
-        dist = r.top + window.scrollY;
+      } else if (!img.closest("main, [role=main]") || r.top + window.scrollY > 1200) {
+        continue;
       }
       imgCandidates.push({ url: src, area: r.width * r.height, dist });
+    }
+    // Hinted: the one nearest the title first (a list of other shows' covers lies further away).
+    for (const hinted of [classHinted, pathHinted]) {
+      hinted.sort((a, b) => a.dist - b.dist);
+      for (const c of hinted.slice(0, 3)) push(c.url, "img");
     }
     imgCandidates.sort((a, b) => b.area - a.area || a.dist - b.dist);
     for (const c of imgCandidates.slice(0, 3)) push(c.url, "img");
