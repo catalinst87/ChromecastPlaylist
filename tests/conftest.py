@@ -43,6 +43,8 @@ def _isolated_user_settings(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
     # M6.13: apply_theme writes SVG files to the cache dir; keep them out of the real ~/.cache
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("xdg-cache")))
+    # FT2.9: Settings > Web stream copies the browser extension into the data dir
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path_factory.mktemp("xdg-data")))
     yield
     from chromecastplaylist.core import tempspace
 

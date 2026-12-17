@@ -231,6 +231,56 @@ def test_desktop_app_starts_and_stops(qtbot: Any, qapp: QApplication, tmp_path: 
     desktop.stop()  # idempotent
 
 
+def test_desktop_app_start_refreshes_a_stale_extension_copy(
+    qtbot: Any, qapp: QApplication, tmp_path: Path
+) -> None:
+    """FT2.9 D1: after an app update the data-dir copy is refreshed at start-up, without
+    opening Settings, so "click reload" in the README loads the new extension."""
+    from chromecastplaylist.core import paths
+    from chromecastplaylist.core.packaging import shipped_extension_dir
+    from chromecastplaylist.ui.sidebar import View
+
+    shipped = shipped_extension_dir()
+    assert shipped is not None
+    stale = paths.data_dir() / "extension" / "popup.js"  # XDG_DATA_HOME is a temp dir in tests
+    stale.parent.mkdir(parents=True)
+    stale.write_text("// old version")
+    desktop = app_mod.DesktopApp(qapp, make_service(tmp_path), check=lambda _p: None)
+    desktop.start()
+    try:
+        qtbot.waitUntil(lambda: stale.read_bytes() == (shipped / "popup.js").read_bytes())
+        assert (stale.parent / "manifest.json").is_file()
+        assert desktop.window is not None
+        assert desktop.window.sidebar.current() is not View.SETTINGS
+    finally:
+        desktop.stop()
+
+
+def test_desktop_app_starts_when_the_extension_copy_fails(
+    qtbot: Any, qapp: QApplication, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """FT2.9 D1: an unwritable extension folder at start-up does not stop the app; the worker
+    thread ends, logs one warning without the path, and the window is up."""
+    from chromecastplaylist.core import paths
+
+    blocked = paths.data_dir() / "extension"  # a file where the folder goes: every write fails
+    blocked.parent.mkdir(parents=True, exist_ok=True)
+    blocked.write_text("not a folder")
+    caplog.set_level(logging.WARNING, logger="chromecastplaylist.core.packaging")
+    desktop = app_mod.DesktopApp(qapp, make_service(tmp_path), check=lambda _p: None)
+    desktop.start()
+    try:
+        assert desktop.window is not None
+        qtbot.waitUntil(lambda: not any(t.name == "extension-copy" for t in threading.enumerate()))
+        warnings_ = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("could not copy the browser extension" in m for m in warnings_)
+        assert not any(str(paths.data_dir()) in m for m in warnings_)
+        assert blocked.read_text() == "not a folder"
+    finally:
+        desktop.stop()
+    assert desktop.window is None
+
+
 def test_theme_follows_the_setting(qtbot: Any, qapp: QApplication, tmp_path: Path) -> None:
     service = make_service(tmp_path, Settings(theme=Theme.DARK))
     desktop = app_mod.DesktopApp(qapp, service, check=lambda _p: None)

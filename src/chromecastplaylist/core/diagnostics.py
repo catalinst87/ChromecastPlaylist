@@ -4,7 +4,9 @@ Contents: ``versions.json`` (app, Python, platform, libraries, ffmpeg), ``state.
 snapshot, i.e. what the front ends show), ``plan.json`` (the current ``PlanInfo``: plan, reasons,
 ffmpeg command with file names only), ``ffprobe.json`` (the ffprobe document of the current item,
 ``format.filename`` cut to the file name), ``device.json`` (model, cast type and the capability
-profile in use; no name, address or uuid) and ``logs/`` (the rotating log files).
+profile in use; no name, address or uuid), ``web_stream_trace.json`` (the last web-stream steps:
+hosts, steps, phases, error codes; see :func:`sanitize_web_trace`) and ``logs/`` (the rotating
+log files).
 
 Every text goes through :func:`redact_text`: secret query values and media tokens are masked, the
 directories of known files (playlist items, settings paths) become ``<dir>``, the home directory
@@ -14,16 +16,18 @@ the zip reads files: run :func:`build_bundle` off the actor loop.
 
 import dataclasses
 import io
+import ipaddress
 import json
 import platform
 import re
 import sys
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from chromecastplaylist import __version__
 from chromecastplaylist.core.devices import CapabilityProfile
@@ -41,6 +45,29 @@ LIBRARIES = (
 _MEDIA_TOKEN = re.compile(r"/(media|sub)/[A-Za-z0-9_\-]{16,}")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 _KEEP_IPS = frozenset({"127.0.0.1", "0.0.0.0"})  # noqa: S104  # not personal
+WEB_TRACE_FIELDS = frozenset(
+    {
+        "at",
+        "step",
+        "phase",
+        "code",
+        "status",
+        "switch_step",
+        "domain",
+        "stream_host",
+        "kind",
+        "variants",
+        "audio",
+        "subtitles",
+        "episodes",
+        "video",
+        "height",
+        "audio_codec",
+        "duration",
+    }
+)
+_TRACE_HOSTS = frozenset({"domain", "stream_host"})
+_TRACE_TEXT_MAX = 64
 
 
 def bundle_name(now: datetime | None = None) -> str:
@@ -77,6 +104,46 @@ def redact_text(
     if home is not None and home.is_absolute() and str(home) != home.anchor:
         text = _whole(str(home)).sub("~", text)
     return _IPV4.sub(_ip, text)
+
+
+def _trace_host(value: str) -> str | None:
+    """A bare lower-case host name: a URL (or ``host/path``) loses everything but its host."""
+    if _is_ip(value):  # before urlsplit: it reads a bare IPv6 host as ``host:port``
+        return "<ip>"
+    host = urlsplit(value if "//" in value else f"//{value}").hostname
+    if host and (":" in host or _is_ip(host)):
+        return "<ip>"
+    return host[:_TRACE_TEXT_MAX] if host else None
+
+
+def _is_ip(text: str) -> bool:
+    """An IPv4 or IPv6 literal, with or without brackets and zone (``fe80::1%25eth0``)."""
+    try:
+        ipaddress.ip_address(text.strip("[]").split("%")[0])
+    except ValueError:
+        return False
+    return True
+
+
+def sanitize_web_trace(entries: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """The web-stream trace as it goes into the bundle: only :data:`WEB_TRACE_FIELDS`, only
+    scalar values, strings cut to 64 characters, host fields reduced to the host name. So no
+    page URL, query, token, header or cookie can reach it even if a caller passes one."""
+    clean: list[dict[str, object]] = []
+    for entry in entries:
+        row: dict[str, object] = {}
+        for key, value in entry.items():
+            if key not in WEB_TRACE_FIELDS or value is None:
+                continue
+            if isinstance(value, str):
+                text = _trace_host(value) if key in _TRACE_HOSTS else value[:_TRACE_TEXT_MAX]
+                if text:
+                    row[key] = text
+            elif isinstance(value, bool | int | float):
+                row[key] = value
+        if "step" in row:
+            clean.append(row)
+    return clean
 
 
 def _whole(directory: str) -> re.Pattern[str]:
@@ -138,10 +205,12 @@ def build_bundle(
     home: Path | None,
     dirs: Iterable[Path] = (),
     secrets: Iterable[str] = (),
+    web_trace: Sequence[Mapping[str, object]] = (),
     now: datetime | None = None,
 ) -> bytes:
     """The zip bytes. ``probe``: the ffprobe document, an error code (str), or None (no current
-    item). Blocking (reads the log files)."""
+    item). ``web_trace``: the core's web-stream steps, oldest first. Blocking (reads the log
+    files)."""
     dirs, secrets = tuple(dirs), tuple(secrets)
 
     def clean(text: str) -> str:
@@ -174,6 +243,7 @@ def build_bundle(
         bundle.writestr("plan.json", dump(state.get("plan")))
         bundle.writestr("ffprobe.json", dump(probe_part))
         bundle.writestr("device.json", dump(device))
+        bundle.writestr("web_stream_trace.json", dump(sanitize_web_trace(web_trace)))
         for path in _log_files(log_dir):
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")

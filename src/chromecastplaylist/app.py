@@ -20,6 +20,7 @@ import logging
 import signal
 import socket
 import sys
+import threading
 from collections.abc import Callable
 from types import FrameType
 from typing import TYPE_CHECKING
@@ -39,7 +40,7 @@ from chromecastplaylist.core.errors import (
 from chromecastplaylist.core.extension_listener import ExtensionListener
 from chromecastplaylist.core.ffmpeg import FfmpegTools, find_tools_async
 from chromecastplaylist.core.logging import setup_logging
-from chromecastplaylist.core.packaging import desktop_id
+from chromecastplaylist.core.packaging import desktop_id, install_extension
 from chromecastplaylist.core.paths import data_dir, ensure_dir
 from chromecastplaylist.core.service import CoreDeps, CoreService
 from chromecastplaylist.core.settings import Settings, Theme, UiStyle, settings_path
@@ -176,6 +177,9 @@ class DesktopApp:
         """Start everything, show the window and start the ffmpeg check (its modal comes later,
         from the event loop). Raises ``ChromecastPlaylistError`` when the core cannot start."""
         self.service.start()
+        # Refresh the data-dir extension copy after an app update (README: "keeps that folder up
+        # to date"); file I/O, so off the GUI thread. The Settings tab copies again on show.
+        threading.Thread(target=install_extension, name="extension-copy", daemon=True).start()
         if self._media_keys and sys.platform == "win32":
             from chromecastplaylist.smtc import SmtcService
 

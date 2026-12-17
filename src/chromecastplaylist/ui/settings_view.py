@@ -14,8 +14,10 @@ tab mnemonics Alt+P / Alt+A / Alt+N / Alt+W / Alt+B also put focus on the tab ro
 
 Web stream > Browser extension (FT2.3, design FT2.2 4.6): the paired browser's status from the
 Qt-only ``ExtensionState`` (:meth:`SettingsView.show_extension`), Disconnect... (confirmed, then
-``extensionDisconnectRequested``) and how to connect one. The install rows and the web-stream
-playback settings come with later steps.
+``extensionDisconnectRequested``), how to connect one, and Install (FT2.9): the load-unpacked
+steps and the extension folder with Copy and Show folder. The folder comes from the
+``extension_folder`` callable the main window sets (``core.packaging.install_extension``, which
+copies the shipped extension there); it is called each time the Web stream tab is shown.
 
 Density and Reduce effects (M6.13.5) are UI-only: the view shows them and emits
 ``densityChosen`` / ``reduceEffectsToggled``; the main window keeps them in ``QSettings``.
@@ -30,6 +32,7 @@ query, spec 13 N7); it is called only while the card is on screen.
 
 from collections.abc import Callable
 from itertools import pairwise
+from pathlib import Path
 from typing import Any, Final
 
 from PySide6.QtCore import (
@@ -41,9 +44,20 @@ from PySide6.QtCore import (
     QPersistentModelIndex,
     QSize,
     Qt,
+    QTimer,
+    QUrl,
     Signal,
 )
-from PySide6.QtGui import QAction, QIcon, QKeyEvent, QKeySequence, QResizeEvent, QShowEvent
+from PySide6.QtGui import (
+    QAction,
+    QDesktopServices,
+    QGuiApplication,
+    QIcon,
+    QKeyEvent,
+    QKeySequence,
+    QResizeEvent,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QBoxLayout,
@@ -84,11 +98,12 @@ from chromecastplaylist.ui.callout import CommandCallout
 from chromecastplaylist.ui.icons import icon, set_icon
 from chromecastplaylist.ui.playlist import Density, scrolling
 from chromecastplaylist.ui.theme.glass import install_combo_dropdown_style
-from chromecastplaylist.ui.theme.tokens import CONTROL, ICON, SPACING
+from chromecastplaylist.ui.theme.tokens import CONTROL, COPIED_MS, ICON, SPACING
 from chromecastplaylist.ui.web_dialog import WebAccessWidget
 
 LABEL_WIDTH = 200
 WebAccess = Callable[[], tuple[str | None, str]]  # CoreBridge.web_access: (URL or None, PIN)
+ExtensionFolder = Callable[[], Path | None]  # core.packaging.install_extension; None: not shipped
 LABEL_MIN_HEIGHT = 32  # a hinted row's label lines up with its 32 px field (portal spec 3.4)
 SETTINGS_CODES: Final = frozenset(
     {
@@ -203,6 +218,8 @@ class SettingsView(QWidget):
         self.fields: dict[str, QWidget] = {}
         self.tab_of: dict[str, int] = {}  # field key -> tab index, filled by _section
         self.web_access: WebAccess | None = None  # set by the main window (spec 5.11.2)
+        self.extension_folder: ExtensionFolder | None = None  # set by the main window (FT2.9)
+        self._folder: Path | None = None  # the folder shown under Install
 
         column = QVBoxLayout(self)
         column.setContentsMargins(0, SPACING["s2"], 0, 0)
@@ -442,12 +459,44 @@ class SettingsView(QWidget):
         self.extension_hint = QLabel(wordWrap=True)
         self.extension_hint.setProperty("role", "secondary")
         self.extension_hint.setProperty("hinted", True)
+        # Install (FT2.9, design 4.6): load-unpacked steps around the folder row
+        install = QVBoxLayout()
+        install.setContentsMargins(0, 0, 0, 0)
+        install.setSpacing(SPACING["s2"])
+        steps = (
+            _tr("1. Open brave://extensions (or chrome://extensions, edge://extensions)."),
+            _tr("2. Turn on Developer mode."),
+            _tr("3. Click Load unpacked and choose this folder:"),
+        )
+        for text in steps:
+            install.addWidget(QLabel(text, wordWrap=True))
+        self.extension_path = QLineEdit(readOnly=True)
+        self.extension_path.setProperty("mono", "true")
+        self.extension_path.setAccessibleName(_tr("Extension folder"))
+        self.extension_copy = QPushButton(_tr("Copy"))
+        self.extension_copy.setAccessibleName(_tr("Copy the extension folder"))
+        self.extension_copy.clicked.connect(self._copy_extension_folder)
+        self.extension_show = QPushButton(_tr("Show folder"))
+        self.extension_show.clicked.connect(self._show_extension_folder)
+        self._copied = QTimer(self, singleShot=True, interval=COPIED_MS)
+        self._copied.timeout.connect(lambda: self.extension_copy.setText(_tr("Copy")))
+        install.addWidget(_row(self.extension_path, self.extension_copy, self.extension_show))
+        install.addWidget(
+            QLabel(
+                _tr(
+                    "4. Pin it: click the puzzle icon in the toolbar, then the pin next to "
+                    "ChromecastPlaylist."
+                ),
+                wordWrap=True,
+            )
+        )
         self._section(
             WEB_STREAM_TAB,
             _tr("Browser extension"),
             [
                 ("extension_status", _tr("Status"), _box(status)),
                 ("extension_connect", _tr("Connect a browser"), self.extension_hint),
+                ("extension_install", _tr("Install"), _hinted(install)),
             ],
         )
         self.extension: ExtensionState = ExtensionState()
@@ -843,6 +892,30 @@ class SettingsView(QWidget):
             hint += " " + replaces.format(browser=browser)
         self.extension_hint.setText(hint)
 
+    def refresh_extension_folder(self) -> None:
+        """Ask for the extension folder (copies the shipped extension there) and show it."""
+        if self.extension_folder is None:
+            return
+        folder = self.extension_folder()
+        self.extension_path.setText(
+            str(folder) if folder else _tr("Not included in this copy of the app")
+        )
+        self.extension_path.setToolTip(str(folder) if folder else "")
+        self.extension_path.setCursorPosition(0)
+        self.extension_copy.setEnabled(folder is not None)
+        self.extension_show.setEnabled(folder is not None)
+        self._folder = folder
+
+    def _copy_extension_folder(self) -> None:
+        if self._folder is not None:
+            QGuiApplication.clipboard().setText(str(self._folder))
+            self.extension_copy.setText(_tr("Copied"))
+            self._copied.start()
+
+    def _show_extension_folder(self) -> None:
+        if self._folder is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._folder)))
+
     def _disconnect_extension(self) -> None:
         browser = self.extension.browser
         if browser is not None and self.dialogs.disconnect_browser(browser):
@@ -857,6 +930,8 @@ class SettingsView(QWidget):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self.refresh_web()  # the address may have changed while another view was shown
+        if self.tabs.currentIndex() == WEB_STREAM_TAB:
+            self.refresh_extension_folder()
 
     def _mark_roots(self) -> None:
         """Full-path tooltip on each row, plus the info icon and note on portal rows; one callout
@@ -867,9 +942,11 @@ class SettingsView(QWidget):
         self._root_icons()
         _show_callout(self.roots_hint, next((c for c in commands if c), None))
 
-    def _on_tab_changed(self, _index: int) -> None:
+    def _on_tab_changed(self, index: int) -> None:
         self._refresh_tab_icons()
         self.refresh_web()
+        if index == WEB_STREAM_TAB:
+            self.refresh_extension_folder()
 
     def _refresh_tab_icons(self) -> None:
         current = self.tabs.currentIndex()

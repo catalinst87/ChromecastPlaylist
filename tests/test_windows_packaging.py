@@ -307,6 +307,9 @@ def test_spec_bundles_ffmpeg_licences_and_two_programs(
         assert (name, "licenses") in by_dest
     assert ("LICENSE.txt", "licenses/ffmpeg") in by_dest
     assert ("ffmpeg-version.txt", "licenses/ffmpeg") in by_dest
+    # the browser extension sits where core/packaging.shipped_extension_dir looks (FT2.9)
+    assert ("manifest.json", "chromecastplaylist/extension") in by_dest
+    assert ("app-16.png", "chromecastplaylist/extension/icons") in by_dest
     version = (tmp_path / "work" / "ffmpeg-version.txt").read_text(encoding="utf-8")
     assert "ffmpeg version 7.1" in version and "--enable-gpl" in version
     assert "chromecastplaylist.mpris" not in analysis["hiddenimports"]

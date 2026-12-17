@@ -42,8 +42,14 @@ version_file.write_text(
 )
 
 binaries = [(str(ffmpeg_dir / name), "ffmpeg") for name in FFMPEG_TOOLS]
+extension = ROOT / "extension"  # the browser extension, where core/packaging.py looks (FT2.9)
 datas = [
     *collect_data_files("chromecastplaylist"),  # web UI, Qt theme, icons, py.typed
+    *(
+        (str(p), (Path("chromecastplaylist/extension") / p.parent.relative_to(extension)).as_posix())
+        for p in sorted(extension.rglob("*"))
+        if p.is_file()
+    ),
     # Licence texts of every bundled Python package (their dist-info folders).
     *copy_metadata("chromecastplaylist", recursive=True),
     (str(ROOT / "LICENSE"), "licenses"),

@@ -68,6 +68,23 @@ def test_version_flag_prints_version(capsys: pytest.CaptureFixture[str]) -> None
     assert capsys.readouterr().out.strip() == f"chromecastplaylist {__version__}"
 
 
+def test_help_explains_the_web_stream(capsys: pytest.CaptureFixture[str]) -> None:
+    """FT2.9: --help says what Web stream does, how to pair, and its limits."""
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    for text in (
+        "Web stream (desktop app only",
+        "Load it unpacked from the folder shown in Settings > Web stream",
+        "click Connect in its panel and allow the browser in the app",
+        "The browser must stay open",
+        "DRM-protected videos and hosts that answer only a real browser are not supported",
+        "stay in memory on this computer",
+    ):
+        assert text in out, text
+
+
 def test_module_entry_point_prints_version() -> None:
     result = subprocess.run(
         [sys.executable, "-m", "chromecastplaylist", "--version"],

@@ -8,16 +8,29 @@ Detection is pure: it reads only the environment and ``sys.prefix`` it is given.
 - pipx and ``uv tool`` install into a private venv under ``.../pipx/venvs/`` or ``.../uv/tools/``;
   they install the Python parts only.
 - Anything else (distro package, ``uv run`` from a checkout, plain pip) is ``SYSTEM``.
+
+The browser extension (FT2.9) ships inside the package (``chromecastplaylist/extension``, put
+there by the wheel build and the Windows spec) or, in a source checkout, as ``extension/`` at the
+repository root. :func:`install_extension` copies it to ``data_dir()/extension``, the folder
+Settings > Web stream shows for "Load unpacked": a host browser cannot read the Flatpak's
+``/app`` and an AppImage's mount disappears on exit, while the data folder is a stable host path
+everywhere (``~/.var/app/<id>/data/...`` in Flatpak). That part reads and writes files.
 """
 
 import itertools
+import logging
 import os
 import re
 import sys
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import PurePath
+from pathlib import Path, PurePath
+
+from chromecastplaylist.core import paths
+
+log = logging.getLogger(__name__)
 
 DESKTOP_ID = "chromecastplaylist"  # data/linux/chromecastplaylist.desktop, outside Flatpak
 FLATPAK_APP_ID = "io.github.chromecastplaylist.ChromecastPlaylist"  # packaging/flatpak/
@@ -67,6 +80,52 @@ def portal_override(path: str, environ: Mapping[str, str] = os.environ) -> str |
     if detect_packaging(environ) is not Packaging.FLATPAK or not PORTAL_PATH.match(path):
         return None
     return f"flatpak override --user --filesystem=<folder> {environ['FLATPAK_ID']}"
+
+
+EXTENSION_DIR = "extension"
+
+
+def shipped_extension_dir() -> Path | None:
+    """The browser extension shipped with this copy of the app; None: not shipped."""
+    package = Path(__file__).resolve().parents[1]
+    # installed (wheel, Flatpak, Windows bundle), then a source checkout (src/chromecastplaylist)
+    for candidate in (package / EXTENSION_DIR, package.parents[1] / EXTENSION_DIR):
+        if (candidate / "manifest.json").is_file():
+            return candidate
+    return None
+
+
+_install_lock = threading.Lock()  # start-up copy and Settings tab copy may overlap
+
+
+def install_extension(source: Path | None = None, target: Path | None = None) -> Path | None:
+    """Copy the shipped extension to ``target`` (default ``data_dir()/extension``); return it.
+
+    Writes only files whose bytes differ, so a browser that loaded the folder sees the new files
+    after an app update. Files no longer shipped stay (harmless: the manifest names what loads).
+    None: nothing shipped, or the copy failed (logged without the path). Blocking.
+    """
+    source = source or shipped_extension_dir()
+    if source is None:
+        log.warning("the browser extension is not included in this copy of the app")
+        return None
+    target = target or paths.data_dir() / EXTENSION_DIR
+    try:
+        with _install_lock:
+            for file in sorted(source.rglob("*")):
+                if not file.is_file():
+                    continue
+                dest = target / file.relative_to(source)
+                data = file.read_bytes()
+                if dest.is_file() and dest.read_bytes() == data:
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.unlink(missing_ok=True)  # a symlink is replaced, never written through
+                dest.write_bytes(data)
+    except OSError as exc:
+        log.warning("could not copy the browser extension (%s)", type(exc).__name__)
+        return None
+    return target
 
 
 @dataclass(frozen=True, slots=True)

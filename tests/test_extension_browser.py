@@ -21,6 +21,7 @@ from playwright.sync_api import BrowserContext, Page, Playwright, expect, sync_p
 
 from chromecastplaylist.core.errors import USER_TEXT
 from chromecastplaylist.core.extension_listener import ExtensionListener, Pairing, token_hash
+from chromecastplaylist.core.packaging import install_extension, shipped_extension_dir
 from chromecastplaylist.core.webstream import StreamKind
 from helpers.webstream_fixtures import MEDIA_DIR, FixtureSite
 
@@ -214,6 +215,8 @@ def test_disconnect_from_the_panel(panel: Page, listener: Listener) -> None:
     disconnect_item = panel.get_by_role("menuitem", name="Disconnect this browser...")
     expect(shortcut_item).to_be_focused()
     panel.keyboard.press("ArrowDown")
+    expect(panel.get_by_role("menuitem", name="Help")).to_be_focused()
+    panel.keyboard.press("ArrowDown")
     expect(disconnect_item).to_be_focused()
     panel.keyboard.press("Escape")
     expect(disconnect_item).to_be_hidden()
@@ -225,6 +228,63 @@ def test_disconnect_from_the_panel(panel: Page, listener: Listener) -> None:
     _until(lambda: listener.state.browser is None)
     expect(panel.locator("#status-text")).to_have_text("Not connected")
     expect(panel.locator("#body")).not_to_contain_text(USER_TEXT["webstream_not_connected"])
+
+
+def test_help_opens_the_offline_help_page(
+    panel: Page, listener: Listener, browser_context: tuple[BrowserContext, str]
+) -> None:
+    ctx, ext_id = browser_context
+    _connect(panel, listener)
+    panel.locator("#more").click()
+    with ctx.expect_page() as opened:
+        panel.get_by_role("menuitem", name="Help").click()
+    help_page = opened.value
+    help_page.wait_for_load_state()
+    assert help_page.url == f"chrome-extension://{ext_id}/help.html"
+    expect(help_page.get_by_role("heading", level=1)).to_have_text("ChromecastPlaylist extension")
+    for text in ("Load unpacked", "The browser must stay open.", "DRM-protected", "Privacy"):
+        expect(help_page.locator("main")).to_contain_text(text)
+    help_page.close()
+
+
+def test_the_installed_copy_in_the_data_dir_loads_unpacked_and_pairs(
+    playwright: Playwright, listener: Listener, tmp_path: Path
+) -> None:
+    """FT2.9: the folder Settings > Web stream shows (``install_extension`` into the data dir)
+    is a complete extension: Chromium loads it unpacked, it pairs, and Help opens."""
+    shipped = shipped_extension_dir()
+    assert shipped is not None
+    ext = install_extension(target=tmp_path / "data" / "extension")
+    assert ext == tmp_path / "data" / "extension"
+    config = ext / "config.js"  # the test listener's port instead of 8766
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("8766", str(listener.port)), encoding="utf-8"
+    )
+    ctx = playwright.chromium.launch_persistent_context(
+        str(tmp_path / "profile"),
+        channel="chromium",
+        args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"],
+    )
+    try:
+        workers = ctx.service_workers
+        worker = workers[0] if workers else ctx.wait_for_event("serviceworker")
+        ext_id = worker.url.split("/")[2]
+        page = ctx.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(f"chrome-extension://{ext_id}/popup.html")
+        _connect(page, listener)
+        _until(lambda: listener.state.online)
+        stored = listener.pairings[-1]
+        assert stored is not None and stored.origin == f"chrome-extension://{ext_id}"
+        page.locator("#more").click()
+        with ctx.expect_page() as opened:
+            page.get_by_role("menuitem", name="Help").click()
+        opened.value.wait_for_load_state()
+        expect(opened.value.get_by_role("heading", level=1)).to_be_visible()
+        assert errors == []
+    finally:
+        ctx.close()
 
 
 def _stored_token(ctx: BrowserContext) -> Any:

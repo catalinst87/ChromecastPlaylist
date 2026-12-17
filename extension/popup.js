@@ -655,6 +655,10 @@ $("menu-shortcut").addEventListener("click", () => {
   closeMenu(false);
   send({ cmd: "open_shortcuts" });
 });
+$("menu-help").addEventListener("click", () => {
+  closeMenu(false);
+  void chrome.tabs.create({ url: chrome.runtime.getURL("help.html") });
+});
 $("menu-disconnect").addEventListener("click", () => {
   closeMenu(false);
   setConfirming(true);

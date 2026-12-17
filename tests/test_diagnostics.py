@@ -75,6 +75,7 @@ def test_bundle_contents_and_redaction(tmp_path: Path) -> None:
         "plan.json",
         "state.json",
         "versions.json",
+        "web_stream_trace.json",
     ]
     everything = "".join(files.values())
     for leak in (str(HOME), OTHER_IP, URL_KEY, "/srv/films"):
@@ -87,6 +88,99 @@ def test_bundle_contents_and_redaction(tmp_path: Path) -> None:
     assert versions["ffmpeg"] == "6.1" and versions["app"]
     assert json.loads(files["plan.json"]) is None
     assert json.loads(files["state.json"])["settings"]["temp_dir"] == "~/work"
+
+
+def test_sanitize_web_trace_keeps_only_allowed_scalar_fields() -> None:
+    entries = [
+        {
+            "at": "2026-12-17T10:00:00+00:00",
+            "step": "received",
+            "domain": "Video.Example",
+            "stream_host": "https://cdn.example:8443/hls/master.m3u8?token=s3cret",
+            "variants": 3,
+            "page_url": "https://video.example/watch/secret-path",  # not allowed
+            "headers": {"Cookie": "a=b"},  # not allowed
+        },
+        {"step": "switch_status", "status": "failed", "code": "x" * 100, "switch_step": None},
+        {"code": "no step"},  # dropped: no step
+        {"step": "phase", "phase": "playing", "flag": True, "domain": ""},
+        {"step": "probed", "stream_host": "http://[FE80::1]:8080/a.m3u8?t=1"},
+    ]
+    assert diagnostics.sanitize_web_trace(entries) == [
+        {
+            "at": "2026-12-17T10:00:00+00:00",
+            "step": "received",
+            "domain": "video.example",
+            "stream_host": "cdn.example",
+            "variants": 3,
+        },
+        {"step": "switch_status", "status": "failed", "code": "x" * 64},
+        {"step": "phase", "phase": "playing"},
+        {"step": "probed", "stream_host": "<ip>"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "2001:db8:85a3::8a2e:370:7334",  # bare, as the service records urlsplit().hostname
+        "fe80::1%25eth0",
+        "::ffff:192.0.2.3",
+        "[2001:db8::1]",
+        "192.0.2.4",
+        "http://192.0.2.5:8080/x",
+        "2001:DB8::A",  # upper case
+        "[fe80::1%eth0]:8080",
+        "::1",
+        "192.0.2.9:80",
+        "http://[2001:db8::2]:443/a",
+    ],
+)
+def test_web_trace_masks_every_ip_literal(host: str) -> None:
+    """FT2.9 D3: a bare IPv6 host must not come out as its first group (``2001``)."""
+    entry = {"step": "received", "stream_host": host, "domain": host}
+    assert diagnostics.sanitize_web_trace([entry]) == [
+        {"step": "received", "stream_host": "<ip>", "domain": "<ip>"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "host"),
+    [
+        ("Example.COM", "example.com"),
+        ("example.com:8443/path?q=1", "example.com"),
+        ("http://Media.Example.org/x.m3u8", "media.example.org"),
+        ("1.2.3", "1.2.3"),  # numeric-looking, not an IP literal
+        ("999.1.1.1", "999.1.1.1"),
+        ("localhost", "localhost"),
+    ],
+)
+def test_web_trace_keeps_non_ip_hosts_as_bare_host(value: str, host: str) -> None:
+    """FT2.9 D3: the IP check must not swallow host names."""
+    entry = {"step": "received", "stream_host": value, "domain": value}
+    assert diagnostics.sanitize_web_trace([entry]) == [
+        {"step": "received", "stream_host": host, "domain": host}
+    ]
+
+
+def test_bundle_web_trace_is_sanitized_and_redacted(tmp_path: Path) -> None:
+    trace = [
+        {"step": "received", "domain": "video.example", "stream_host": f"http://{LAN_IP}/x?a=1"},
+        {"step": "error", "code": "webstream_expired", "page_url": "https://video.example/p"},
+    ]
+    data = build_bundle(
+        snapshot=Snapshot(),
+        probe=None,
+        device=None,
+        ffmpeg_version=None,
+        log_dir=tmp_path / "no",
+        home=None,
+        web_trace=trace,
+    )
+    assert json.loads(_open(data)["web_stream_trace.json"]) == [
+        {"step": "received", "domain": "video.example", "stream_host": "<ip>"},
+        {"step": "error", "code": "webstream_expired"},
+    ]
 
 
 def test_bundle_probe_error_and_nothing(tmp_path: Path) -> None:

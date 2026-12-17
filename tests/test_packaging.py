@@ -4,11 +4,13 @@ import json
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from chromecastplaylist.core import packaging
 from chromecastplaylist.core.errors import FfmpegNotFoundError
 from chromecastplaylist.core.ffmpeg import find_tools
 from chromecastplaylist.core.packaging import (
@@ -18,6 +20,8 @@ from chromecastplaylist.core.packaging import (
     desktop_id,
     detect_packaging,
     ffmpeg_guidance,
+    install_extension,
+    shipped_extension_dir,
 )
 
 ROOT = Path(__file__).parents[1]
@@ -201,3 +205,142 @@ def test_appimage_recipe_pins_and_scripts_parse() -> None:
         ROOT / "packaging/linux/install-data.sh",
     ):
         subprocess.run(["sh", "-n", str(script)], check=True)
+
+
+# --- browser extension shipped with the app (FT2.9) -------------------------------------------
+
+
+def test_the_extension_ships_inside_the_package() -> None:
+    """The wheel puts extension/ into the package (Flatpak and AppImage pip-install that wheel);
+    a source checkout finds the repository's folder."""
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    force = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    assert force == {"extension": "chromecastplaylist/extension"}
+    assert shipped_extension_dir() == ROOT / "extension"
+    module = json.loads(MANIFEST.read_text(encoding="utf-8"))["modules"][-1]
+    assert "extension" not in module["sources"][0]["skip"]
+
+
+def test_install_extension_copies_only_changed_files(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    (source / "icons").mkdir(parents=True)
+    (source / "manifest.json").write_text("{}")
+    (source / "icons" / "a.png").write_bytes(b"png")
+    target = tmp_path / "data" / "extension"
+    assert install_extension(source, target) == target
+    assert (target / "icons" / "a.png").read_bytes() == b"png"
+    (target / "old.js").write_text("stays")  # files no longer shipped are left alone
+    (source / "icons" / "a.png").write_bytes(b"png2")
+    (target / "manifest.json").touch()
+    stamp = (target / "manifest.json").stat().st_mtime_ns
+    assert install_extension(source, target) == target
+    assert (target / "icons" / "a.png").read_bytes() == b"png2"
+    assert (target / "manifest.json").stat().st_mtime_ns == stamp  # same bytes: not rewritten
+    assert (target / "old.js").read_text() == "stays"
+
+
+def test_install_extension_defaults_to_the_data_dir() -> None:
+    from chromecastplaylist.core import paths
+
+    target = install_extension()
+    assert target == paths.data_dir() / "extension"
+    for name in ("manifest.json", "popup.html", "help.html", "icons/app-16.png"):
+        assert (target / name).read_bytes() == (ROOT / "extension" / name).read_bytes()
+
+
+def test_install_extension_failures_return_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("not a folder")
+    assert install_extension(ROOT / "extension", blocker / "extension") is None
+    monkeypatch.setattr(packaging, "shipped_extension_dir", lambda: None)
+    assert install_extension(target=tmp_path / "x") is None
+    assert not (tmp_path / "x").exists()
+    assert str(tmp_path) not in caplog.text  # no path in the log
+
+
+def test_install_extension_keeps_user_files_and_recreates_a_deleted_copy(tmp_path: Path) -> None:
+    """The copy never deletes: a user's own file in the folder survives, a changed shipped file
+    is put back, and a folder the user removed comes back on the next call."""
+    target = tmp_path / "data" / "extension"
+    (target / "notes").mkdir(parents=True)
+    (target / "notes" / "mine.txt").write_text("keep me")
+    (target / "popup.js").write_text("edited by the user")
+    assert install_extension(ROOT / "extension", target) == target
+    assert (target / "notes" / "mine.txt").read_text() == "keep me"
+    assert (target / "popup.js").read_bytes() == (ROOT / "extension" / "popup.js").read_bytes()
+    shutil.rmtree(target)
+    assert install_extension(ROOT / "extension", target) == target
+    assert (target / "manifest.json").is_file()
+
+
+def test_install_extension_replaces_a_symlinked_file_instead_of_writing_through(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside.js"
+    outside.write_text("not ours")
+    target = tmp_path / "extension"
+    target.mkdir()
+    (target / "popup.js").symlink_to(outside)
+    assert install_extension(ROOT / "extension", target) == target
+    assert outside.read_text() == "not ours"
+    assert not (target / "popup.js").is_symlink()
+    assert (target / "popup.js").read_bytes() == (ROOT / "extension" / "popup.js").read_bytes()
+
+
+def test_install_extension_heals_an_interrupted_copy_and_survives_a_concurrent_one(
+    tmp_path: Path,
+) -> None:
+    """FT2.9 D1: the start-up copy is a daemon thread that may die mid-copy (quit) and may race
+    the Settings tab copy. A truncated file and a file unlinked before its write are both put
+    back on the next call, and copies running at once leave the shipped bytes."""
+    import threading
+
+    source = ROOT / "extension"
+    shipped = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+    target = tmp_path / "extension"
+    assert install_extension(source, target) == target
+    (target / "popup.js").write_bytes(shipped[Path("popup.js")][:10])  # cut mid-write
+    (target / "manifest.json").unlink()  # unlinked, never rewritten
+    assert install_extension(source, target) == target
+    assert {rel: (target / rel).read_bytes() for rel in shipped} == shipped
+    for _ in range(20):  # D4: a race lost 1 call in 5 before the lock
+        for rel in shipped:
+            (target / rel).write_bytes(b"old")
+        results: list[Path | None] = []
+        threads = [
+            threading.Thread(target=lambda r=results: r.append(install_extension(source, target)))
+            for _ in range(4)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        # Copies are serialised: every caller gets the folder, none sees a rival's unlink.
+        assert results == [target] * 4
+        assert {rel: (target / rel).read_bytes() for rel in shipped} == shipped
+
+
+def test_install_extension_waits_for_a_running_copy_and_releases_the_lock_on_failure(
+    tmp_path: Path,
+) -> None:
+    """FT2.9 D4: a Settings tab copy shown while the start-up copy holds the lock waits and
+    then returns the folder; a failed copy releases the lock, so the next call cannot hang."""
+    import threading
+
+    blocker = tmp_path / "file"
+    blocker.write_text("not a folder")
+    assert install_extension(ROOT / "extension", blocker / "extension") is None
+    assert packaging._install_lock.acquire(timeout=1)  # released by the failed call
+    target = tmp_path / "extension"
+    results: list[Path | None] = []
+    waiter = threading.Thread(target=lambda: results.append(install_extension(target=target)))
+    try:
+        waiter.start()
+        waiter.join(0.2)
+        assert waiter.is_alive() and not results  # waits for the holder
+    finally:
+        packaging._install_lock.release()
+    waiter.join(10)
+    assert results == [target]

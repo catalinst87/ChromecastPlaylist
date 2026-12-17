@@ -158,3 +158,14 @@ If the Flatpak runtime installation is damaged, use `flatpak repair --user`.
 and icons under `PREFIX/share`. The raster icons go into the matching hicolor size directories
 up to 512 px, and the SVG goes into `hicolor/scalable/apps`. The desktop entry name also
 identifies the app for Wayland and MPRIS. The Flatpak build renames it to match the Flatpak app ID.
+
+## Browser extension
+
+The wheel carries the browser extension (`extension/` in the source tree) inside the package as
+`chromecastplaylist/extension`, so the wheel, the Flatpak and the AppImage all ship it without
+extra build steps. The desktop app copies it to `extension/` in its data folder
+(`~/.local/share/chromecastplaylist/extension`, or
+`~/.var/app/io.github.chromecastplaylist.ChromecastPlaylist/data/chromecastplaylist/extension`
+for the Flatpak) and shows that folder under **Settings → Web stream → Install**. Load it from
+there with **Load unpacked**: a host browser cannot read the Flatpak's `/app`, and an AppImage
+mount disappears when the app exits.

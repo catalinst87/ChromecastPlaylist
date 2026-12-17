@@ -1,0 +1,8 @@
+/* The extension's Help page (design FT2.2 section 3.4): the README "Web stream" section, offline.
+ * Uses the web UI's tokens.css and base.css like the panel. */
+.help { max-width: 42rem; margin: 0 auto; padding: var(--s-5) var(--s-4); color: var(--text);
+  font: 0.9375rem / 1.55 var(--font-ui); }
+.help h1 { margin: 0 0 var(--s-3); font-size: 1.5rem; line-height: 1.25; }
+.help h2 { margin: var(--s-5) 0 var(--s-2); font-size: 1.0625rem; }
+.help p, .help ul, .help ol { margin: 0 0 var(--s-3); }
+.help li + li { margin-top: var(--s-1); }

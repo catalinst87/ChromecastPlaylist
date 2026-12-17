@@ -107,6 +107,22 @@ def test_sidebar_switches_views(window: MainWindow) -> None:
     assert window.stack.currentWidget() is window.devices_view
 
 
+def test_settings_install_row_shows_the_data_dir_copy_of_the_extension(
+    window: MainWindow,
+) -> None:
+    """FT2.9: Settings > Web stream > Install shows data_dir()/extension, copied from the
+    shipped extension when the tab is shown (XDG_DATA_HOME is a temp dir in tests)."""
+    from chromecastplaylist.core import paths
+    from chromecastplaylist.ui.settings_view import WEB_STREAM_TAB
+
+    target = paths.data_dir() / "extension"
+    window.sidebar.select(View.SETTINGS)
+    window.settings_view.tabs.setCurrentIndex(WEB_STREAM_TAB)
+    assert window.settings_view.extension_path.text() == str(target)
+    assert (target / "manifest.json").is_file() and (target / "help.html").is_file()
+    assert window.settings_view.extension_copy.isEnabled()
+
+
 def test_regions_carry_the_spec_object_names(window: MainWindow) -> None:
     assert window.sidebar.objectName() == "Sidebar"
     assert window.content.objectName() == "Content"

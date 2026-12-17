@@ -108,6 +108,7 @@ from chromecastplaylist.core.events import (
     WebStreamState,
 )
 from chromecastplaylist.core.extension_listener import ExtensionState
+from chromecastplaylist.core.packaging import install_extension
 from chromecastplaylist.ui import derived
 from chromecastplaylist.ui.bridge import CoreBridge
 from chromecastplaylist.ui.continue_card import CARD_HEIGHT
@@ -602,6 +603,7 @@ class MainWindow(QMainWindow):
         self.playlist_view.continue_card.commandRequested.connect(self.carry_out)
         self.settings_view.commandRequested.connect(self.carry_out)
         self.settings_view.web_access = bridge.web_access  # the card's address and PIN (5.11.2)
+        self.settings_view.extension_folder = install_extension  # Install row (FT2.9)
         self.web_indicator.clicked.connect(self._web_indicator_clicked)
         self.settings_view.styleRequested.connect(self.open_subtitle_dialog)
         self.settings_view.extensionDisconnectRequested.connect(bridge.disconnect_extension)

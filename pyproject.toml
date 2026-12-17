@@ -64,6 +64,10 @@ path = "src/chromecastplaylist/__init__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/chromecastplaylist"]
 
+[tool.hatch.build.targets.wheel.force-include]
+# The browser extension (FT2.9) ships inside the package; core/packaging.shipped_extension_dir.
+"extension" = "chromecastplaylist/extension"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

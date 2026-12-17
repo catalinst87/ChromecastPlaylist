@@ -957,6 +957,10 @@ def test_l7_no_video_stream_fails_cleanly_when_variants_list_video(
         )
         assert not rig.adapter.loads  # never cast audio-only!
         assert rig.service.snapshot().web_stream.phase is WebStreamPhase.READY
+        # FT2.9: the diagnostics trace records the probe without video and the error code
+        trace = list(rig.service._web_trace)
+        assert any(e["step"] == "probed" and e["video"] is None for e in trace)
+        assert {"step": "error", "code": WebStreamNoVideoError.code}.items() <= trace[-1].items()
     finally:
         ext.stop()
         rig.close()
@@ -1419,6 +1423,17 @@ def test_takeover_local_switch_remove_watched_and_diagnostics_privacy(
             blob = "\n".join(zf.read(name).decode("utf-8", "replace") for name in zf.namelist())
         for secret in (SECRET_TOKEN, SECRET_COOKIE, SECRET_PAGE_PATH, relay_token):
             assert secret not in blob, f"diagnostics leaked {secret!r}"
+        # FT2.9: the web-stream trace names hosts and steps only
+        with zipfile.ZipFile(io.BytesIO(bundle)) as zf:
+            trace = json.loads(zf.read("web_stream_trace.json"))
+        received = next(e for e in trace if e["step"] == "received")
+        assert received["domain"] == "streamsite.example"
+        # every IP literal host becomes <ip> in the trace, loopback too (FT2.9 D3)
+        assert received["stream_host"] == "<ip>" and received["subtitles"] == 2
+        assert any(e["step"] == "probed" and e["video"] for e in trace)
+        assert {"step": "phase", "phase": "playing"} in [
+            {k: e[k] for k in ("step", "phase") if k in e} for e in trace
+        ]
 
         # Pause + resume on web stream works
         rig.service.dispatch(Pause())

@@ -2074,6 +2074,66 @@ def test_disconnect_asks_first(qtbot: Any, confirm: bool) -> None:
     assert asked == ["Brave"] and got == ([True] if confirm else [])
 
 
+def test_install_row_shows_the_extension_folder(
+    qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FT2.9: the folder is asked for each time the Web stream tab shows; Copy and Show folder."""
+    view = SettingsView()
+    qtbot.addWidget(view)
+    folder = tmp_path / "data" / "extension"
+    asked: list[bool] = []
+
+    def lookup() -> Path | None:
+        asked.append(True)
+        return folder
+
+    view.extension_folder = lookup
+    view.show()
+    assert asked == []  # not on another tab
+    view.tabs.setCurrentIndex(WEB_STREAM_TAB)
+    assert asked == [True]
+    assert view.tab_of["extension_install"] == WEB_STREAM_TAB
+    assert view.extension_path.text() == str(folder) and view.extension_path.isReadOnly()
+    page = view.pages[WEB_STREAM_TAB].widget()
+    texts = [label.text() for label in page.findChildren(QLabel)]
+    assert "3. Click Load unpacked and choose this folder:" in texts
+    assert any(t.startswith("4. Pin it: click the puzzle icon") for t in texts)
+    view.extension_copy.click()
+    assert QGuiApplication.clipboard().text() == str(folder)
+    assert view.extension_copy.text() == "Copied"
+    opened: list[str] = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    view.extension_show.click()
+    assert opened == [str(folder)]
+    view.hide()
+    view.show()  # shown again on the Web stream tab: asked again (the copy is kept up to date)
+    assert asked == [True, True]
+
+
+def test_install_row_copied_label_returns_and_long_path_starts_at_the_left(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    view = SettingsView()
+    qtbot.addWidget(view)
+    folder = tmp_path.joinpath(*(["very-long-folder-name"] * 12), "extension")
+    view.extension_folder = lambda: folder
+    view.tabs.setCurrentIndex(WEB_STREAM_TAB)
+    assert view.extension_path.cursorPosition() == 0  # the start of the path is visible
+    assert view.extension_path.toolTip() == str(folder)
+    view.extension_copy.click()
+    assert view.extension_copy.text() == "Copied"
+    qtbot.waitUntil(lambda: view.extension_copy.text() == "Copy", timeout=5000)
+
+
+def test_install_row_without_a_shipped_extension(qtbot: Any) -> None:
+    view = SettingsView()
+    qtbot.addWidget(view)
+    view.extension_folder = lambda: None
+    view.tabs.setCurrentIndex(WEB_STREAM_TAB)
+    assert view.extension_path.text() == "Not included in this copy of the app"
+    assert not view.extension_copy.isEnabled() and not view.extension_show.isEnabled()
+
+
 def test_web_stream_listen_failure_banner_opens_the_tab() -> None:
     assert [a.intent for a in error_actions("webstream_listen_failed", None, None)] == [
         Target.SETTINGS

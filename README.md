@@ -10,8 +10,9 @@ playback from your phone.
 | | | |
 | :--- | :--- | :--- |
 | [🚀 **Install**](#-install) | [✨ **Features**](#-features) | [📖 **User guide**](#-user-guide) |
-| [📱 **Web interface**](#-web-interface) | [🔧 **Troubleshooting**](#-troubleshooting) | [💻 **Command line**](#-command-line) |
-| [📡 **Device profiles**](#-create-and-share-a-device-profile) | [🔨 **Development**](#-development) | [🧱 **Built with**](#-built-with) |
+| [📱 **Web interface**](#-web-interface) | [🌐 **Web stream**](#-web-stream) | [🔧 **Troubleshooting**](#-troubleshooting) |
+| [💻 **Command line**](#-command-line) | [📡 **Device profiles**](#-create-and-share-a-device-profile) | [🔨 **Development**](#-development) |
+| [🧱 **Built with**](#-built-with) | | |
 
 </div>
 
@@ -56,6 +57,11 @@ playback from your phone.
 &emsp;✅ **Phone or browser remote** with a QR code and PIN. Off by default.\
 &emsp;✅ Transport, volume, device switching, playlists, and track selection.\
 &emsp;✅ Browse only the library folders you allow.
+
+### 🌐 Web stream
+
+&emsp;✅ **Send the video playing in your browser** to the TV with the browser extension (Chrome, Brave, Edge).\
+&emsp;✅ Episode list with watched marks, **next episode** loaded by your browser, resume per page.
 
 ### 🖥️ Desktop
 
@@ -143,7 +149,8 @@ firewall rules, and the optional long paths setting. [Windows packaging](packagi
 | Playlist | `Ctrl+1` | Playlist editor and title dropdown |
 | Queue | `Ctrl+2` | Playback order, including shuffle and repeat |
 | Library | `Ctrl+3` | All playlists, the Continue card, and import actions |
-| Settings | `Ctrl+,` | Playback, Appearance, Network, and About |
+| Web stream | `Ctrl+4` | The video sent from your browser and its episodes |
+| Settings | `Ctrl+,` | Playback, Appearance, Network, Web stream, and About |
 | Select Chromecast | `Ctrl+L` | Device picker |
 | Add files / folder | `Ctrl+O` / `Ctrl+Shift+O` | File or folder picker |
 | New playlist / rename | `Ctrl+T` / `F2` | Playlist creation or rename |
@@ -211,6 +218,52 @@ first generated. Pass `--pin DIGITS` with 4–12 digits to set your own, and pre
 | **Library folders** | Browsing is limited to the folders you add. Playback controls and existing playlists still work with an empty list. |
 | **Sessions** | Sessions last up to 30 days. Sign-out ends the current session. Changing the PIN or switching the remote off ends all sessions. Repeated wrong PINs trigger rate limiting. |
 
+## 🌐 Web stream
+
+Send the video that plays in a browser tab to your TV. The ChromecastPlaylist browser extension
+captures the stream the page plays (with its subtitles, title, episode and episode list) and
+sends it to the desktop app on the same computer; the app casts it like a local file. When an
+episode ends, the extension loads the next one in your browser and the TV plays it. The desktop
+**Web stream** view (`Ctrl+4`) and the phone remote's **Web stream** tab show what was sent.
+
+**Install the extension** (Chromium browsers: Chrome, Brave, Edge). It ships with the app:
+
+1. Open **Settings → Web stream** in the desktop app. **Install** shows the extension folder,
+   with **Copy** and **Show folder**. The app keeps that folder up to date.
+2. Open `brave://extensions` (or `chrome://extensions`, `edge://extensions`) and turn on
+   **Developer mode**.
+3. Click **Load unpacked** and choose that folder.
+4. Pin it: click the puzzle icon in the toolbar, then the pin next to ChromecastPlaylist.
+
+After an app update, click the reload arrow on the extension's card in the extensions page.
+
+**Pair the browser.** Start the desktop app, open the extension's panel and click **Connect**.
+The app asks you to allow the browser; allow it only if the app shows the same code as the
+panel. One browser is paired at a time; disconnect it in **Settings → Web stream** or from the
+panel's **More** menu.
+
+**Send a video.** Play a video on a site, then press **Send to app** on the video (or in the
+panel, or press `Alt+Shift+Y`). The extension's switch turns everything off: no buttons on
+videos and no watching of video requests.
+
+Keep in mind:
+
+- **The browser must stay open.** The stream comes through your browser's session: the app
+  fetches it with the headers the page used, and the next episode loads in your browser. Close
+  the browser and the next episode waits until it is open again. Some players start only after
+  a click; then the app asks you to press play in your browser.
+- **Not supported:** DRM-protected videos (the extension refuses them) and hosts that serve
+  their stream only to a real browser. Those play only in the browser.
+- **Desktop app only.** `serve` and the other commands do not run the extension listener.
+- The extension talks only to the app, on `127.0.0.1` port `8766`, and only after you paired it.
+
+**Privacy.** The app sends nothing anywhere: it only fetches the stream from the site's servers
+(as your browser would) and serves it to your Chromecast. Page addresses, stream addresses,
+headers and tokens stay in the app's memory and are dropped when the app quits. Resume positions
+are saved under a hashed page key; no page address is written to disk. The log and the
+diagnostics bundle may name the site's host and the video title, never a page address, token or
+cookie. The pairing is stored as a hash of its token.
+
 ## 🔧 Troubleshooting
 
 | Symptom | What to check |
@@ -265,6 +318,7 @@ to **Private** and update the rules if you change the ports.
 | Playlists and resume positions | `~/.local/share/chromecastplaylist/` |
 | Logs | `~/.local/state/chromecastplaylist/log/chromecastplaylist.log` |
 | Thumbnails and test clips | `~/.cache/chromecastplaylist/` |
+| Browser extension folder | `~/.local/share/chromecastplaylist/extension/` |
 
 Flatpak puts its `config`, `data`, and `cache` folders under the app ID in `~/.var/app/`.
 Windows uses `%LOCALAPPDATA%\chromecastplaylist`.

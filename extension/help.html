@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChromecastPlaylist extension help</title>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="help.css">
+</head>
+<body>
+  <main class="help">
+    <h1>ChromecastPlaylist extension</h1>
+    <p>Send the video that plays in a browser tab to your TV. The extension captures the stream
+      the page plays (with its subtitles, title, episode and episode list) and sends it to the
+      ChromecastPlaylist desktop app on this computer, which casts it. When an episode ends, the
+      extension loads the next one in this browser and the TV plays it.</p>
+
+    <h2>Install</h2>
+    <ol>
+      <li>Open <b>Settings &gt; Web stream</b> in the desktop app. <b>Install</b> shows the
+        extension folder. The app keeps that folder up to date.</li>
+      <li>Open brave://extensions (or chrome://extensions, edge://extensions) and turn on
+        <b>Developer mode</b>.</li>
+      <li>Click <b>Load unpacked</b> and choose that folder.</li>
+      <li>Pin it: click the puzzle icon in the toolbar, then the pin next to ChromecastPlaylist.</li>
+    </ol>
+    <p>After an app update, click the reload arrow on the extension's card in the extensions page.</p>
+
+    <h2>Pair this browser</h2>
+    <p>Start the desktop app, open this extension's panel and click <b>Connect</b>. The app asks
+      you to allow the browser; allow it only if the app shows the same code as the panel. One
+      browser is paired at a time; disconnect it in the app's <b>Settings &gt; Web stream</b> or
+      from the panel's <b>More</b> menu.</p>
+
+    <h2>Send a video</h2>
+    <p>Play a video on a site, then press <b>Send to app</b> on the video (or in the panel, or
+      press the keyboard shortcut, Alt+Shift+Y unless you changed it). The switch in the panel
+      turns everything off: no buttons on videos and no watching of video requests.</p>
+
+    <h2>Keep in mind</h2>
+    <ul>
+      <li><b>The browser must stay open.</b> The stream comes through this browser's session, and
+        the next episode loads here. Close the browser and the next episode waits until it is
+        open again. Some players start only after a click; then the app asks you to press play in
+        the browser.</li>
+      <li><b>Not supported:</b> DRM-protected videos (the extension refuses them) and hosts that
+        serve their stream only to a real browser. Those play only in the browser.</li>
+      <li>The extension talks only to the app on this computer (127.0.0.1, port 8766), and only
+        after you paired it.</li>
+    </ul>
+
+    <h2>Privacy</h2>
+    <p>The app sends nothing anywhere: it only fetches the stream from the site's servers (as your
+      browser would) and serves it to your Chromecast. Page addresses, stream addresses, headers
+      and tokens stay in the app's memory and are dropped when the app quits. Resume positions are
+      saved under a hashed page key; no page address is written to disk. The app's log and
+      diagnostics bundle may name the site's host and the video title, never a page address,
+      token or cookie.</p>
+  </main>
+</body>
+</html>

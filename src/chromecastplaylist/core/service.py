@@ -86,8 +86,10 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -328,6 +330,7 @@ DURATION_EMIT_EVERY = 20  # the rows follow after this many found durations (and
 SAVE_INTERVAL_S = 5.0  # while playing, the position goes into the memory this often (M5.3.1)
 WEB_REFRESH_TIMEOUT_S = 20.0  # how long an expiry re-capture waits for the extension (FT2.6)
 WEB_WAIT_TIMEOUT_S = 120.0  # how long episode switching / browser waits last (FT2.7, design 9.1)
+WEB_TRACE_SIZE = 200  # web-stream steps kept for the diagnostics bundle (FT2.9)
 _EXT_FAIL_CODES = frozenset(
     {
         "webstream_no_stream",
@@ -951,6 +954,10 @@ class CoreService:
         self._web_switch_token = 0
         self._web_switch: _WebSwitch | None = None
         self._web_queued_episode_index: int | None = None
+        # web-stream steps for the diagnostics bundle (FT2.9): hosts, steps, codes; memory only
+        self._web_trace: collections.deque[dict[str, object]] = collections.deque(
+            maxlen=WEB_TRACE_SIZE
+        )
         self._status_push_queued = False
         self._rng = random.Random()  # noqa: S311  # play order, not security
         self._playlists: dict[str, Playlist] = {}
@@ -1196,6 +1203,7 @@ class CoreService:
             home=Path.home(),
             dirs=dirs,
             secrets=(self._web_pin,),
+            web_trace=tuple(self._web_trace),
         )
 
     def diagnostics_bundle(self, timeout: float = DIAGNOSTICS_TIMEOUT_S) -> bytes:
@@ -4067,6 +4075,8 @@ class CoreService:
             log.exception("an event subscriber failed")
 
     def _error(self, code: str, *, skipped: bool = False, detail: str | None = None) -> None:
+        if self._current_source is PlaybackSource.WEB_STREAM or code.startswith("webstream_"):
+            self._trace_web("error", code=code)
         item = (
             None
             if self._index is None
@@ -4529,6 +4539,16 @@ class CoreService:
         return None
 
     async def _handle_web_stream_received(self, stream: CapturedStream) -> None:
+        self._trace_web(
+            "received",
+            domain=stream.domain,
+            stream_host=urlsplit(stream.master_url).hostname,
+            kind=stream.kind.value,
+            variants=len(stream.variants),
+            audio=len(stream.audio_renditions),
+            subtitles=len(stream.subtitles),
+            episodes=len(stream.episodes),
+        )
         prev = self._web_stream
         if (
             prev is not None
@@ -4924,6 +4944,12 @@ class CoreService:
         sw = self._web_switch
         if sw is None or data.get("id") != sw.switch_id:
             return
+        self._trace_web(
+            kind,
+            switch_step=data.get("step"),
+            status=data.get("status"),
+            code=data.get("code"),
+        )
         if kind == "switch_progress":
             raw_step = str(data.get("step", ""))
             if raw_step in SwitchStep._value2member_map_:
@@ -5087,6 +5113,13 @@ class CoreService:
         try:
             info = await probe_relay(session.media_url, ffprobe=tools.ffprobe)
             real_video = [v for v in info.video if v.codec.lower() not in STILL_IMAGE_CODECS]
+            self._trace_web(
+                "probed",
+                video=real_video[0].codec if real_video else None,
+                height=real_video[0].height if real_video else None,
+                audio_codec=info.audio[0].codec if info.audio else None,
+                duration=info.duration,
+            )
             if not real_video and any(variant_lists_video(v) for v in stream.variants):
                 raise WebStreamNoVideoError("no video stream found in the captured web stream")
             if (
@@ -5245,6 +5278,7 @@ class CoreService:
     async def _handle_web_stream_expired(self, *, resume_at: float | None = None) -> None:
         if self._web_phase is WebStreamPhase.REFRESHING:
             return
+        self._trace_web("expired")
         stream = self._playing_web_stream or self._web_stream
         opening, self._web_open_intent = self._web_open_intent, None
         if opening is not None:
@@ -5526,8 +5560,15 @@ class CoreService:
             playing_title=playing_title,
         )
 
+    def _trace_web(self, step: str, **fields: object) -> None:
+        """Add one step to the web-stream trace (``diagnostics.sanitize_web_trace`` filters it)."""
+        at = datetime.now(UTC).isoformat(timespec="seconds")
+        self._web_trace.append({"at": at, "step": step, **fields})
+
     def _emit_web_stream(self) -> None:
         state = self._web_stream_state()
+        if state.phase is not self._snapshot.web_stream.phase:
+            self._trace_web("phase", phase=state.phase.value)
         if state != self._snapshot.web_stream:
             self._emit(WebStreamChanged(state))
             self._schedule_extension_status()

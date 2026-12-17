@@ -1006,10 +1006,24 @@ def _pin(text: str) -> str:
         raise argparse.ArgumentTypeError(user_text("web_pin_invalid")) from None
 
 
+WEB_STREAM_HELP = """\
+Web stream (desktop app only, no subcommand):
+  The ChromecastPlaylist browser extension (Chrome, Brave, Edge) sends the video
+  playing in a browser tab to the app, which casts it. Load it unpacked from the
+  folder shown in Settings > Web stream, click Connect in its panel and allow the
+  browser in the app. The browser must stay open while a web stream plays and
+  to load the next episode. DRM-protected videos and hosts that answer only a
+  real browser are not supported. Page addresses, stream headers and tokens stay
+  in memory on this computer. See README.md, "Web stream".
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chromecastplaylist",
         description="Cast local video files to Chromecast devices.",
+        epilog=WEB_STREAM_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("-v", "--verbose", action="store_true", help="enable debug logging")
