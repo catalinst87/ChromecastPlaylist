@@ -165,10 +165,11 @@ def test_unknown_fps_is_not_checked_but_size_still_is() -> None:
     assert not h.fits(1921, 1080, None)
 
 
-def test_gen1_declared_level_5_1_is_not_rejected_by_itself() -> None:
+def test_gen1_declared_level_is_judged_only_above_720_lines() -> None:
     h = _h264(GEN1_2)
-    assert h.max_level == H264_L4_1 and not h.enforce_level
-    assert h.level_ok(51) and h.level_ok(41) and h.level_ok(None)
+    assert h.max_level == H264_L4_1 and h.level_free_height == 720
+    assert h.level_ok(51, 360) and h.level_ok(41, 1080) and h.level_ok(None, 1080)
+    assert not h.level_ok(50, 1080)
 
 
 def test_gen1_has_no_hevc_vp9_av1_and_no_mpegts() -> None:
@@ -288,7 +289,7 @@ def test_h264_level_limits(profile: CapabilityProfile, level: int) -> None:
 
 def test_h264_level_enforcement_outside_gen1() -> None:
     h = _h264(GEN3)
-    assert h.max_level == H264_L4_2 and h.enforce_level
+    assert h.max_level == H264_L4_2 and h.level_free_height == 0
     assert h.level_ok(41) and h.level_ok(42)
     assert not h.level_ok(51) and not h.level_ok(50)
     # unknown levels cannot be judged: size and fps decide
@@ -519,7 +520,7 @@ def test_group_of_ultra_and_gen1_keeps_only_what_both_play() -> None:
     assert {v.codec for v in g.video} == {"h264", "vp8"}
     h264 = _h264(g)
     assert h264.fits(1920, 1080, 30) and not h264.fits(1920, 1080, 60)
-    assert h264.max_level == H264_L4_1 and h264.enforce_level  # the stricter reading
+    assert h264.max_level == H264_L4_1 and h264.level_free_height == 0  # the stricter reading
     vp8 = g.video_limit("vp8")
     assert vp8 is not None and not vp8.fits(3840, 2160, 30) and vp8.fits(1920, 1080, 30)
     assert g.hdr_formats == frozenset()
@@ -616,9 +617,9 @@ def test_default_group_profile_supports_audio_and_video_like_gen1() -> None:
     assert [c.name for c in GROUP.containers] == [c.name for c in GEN1_2.containers]
     assert GROUP.hdr_formats == GEN1_2.hdr_formats == frozenset()
     gen1, grp = _h264(GEN1_2), _h264(GROUP)
-    assert (grp.max_level, grp.enforce_level, grp.max_bit_depth) == (
+    assert (grp.max_level, grp.level_free_height, grp.max_bit_depth) == (
         gen1.max_level,
-        gen1.enforce_level,
+        gen1.level_free_height,
         gen1.max_bit_depth,
     )
     assert [(t.width, t.height, t.fps) for t in grp.tiers] == [
@@ -930,7 +931,8 @@ def test_gen1_levels_resolution_and_fps_follow_hardware_findings() -> None:
     assert not h264.fits(3840, 2160, 24)
     assert h264.max_bit_depth == 8  # 10-bit garbled
     assert not h264.allow_interlaced  # combing
-    assert h264.level_ok(51)  # 640x360 at level 5.1 played
+    assert h264.level_ok(51, 360)  # 640x360 at level 5.1 played
+    assert not h264.level_ok(50, 1080)  # 1080p High at level 5.0 stalled (BF7.3)
     assert GEN1_2.video_limit("hevc") is None
     assert GEN1_2.video_limit("vp9") is None
     assert GEN1_2.container_limit("mpegts") is None
@@ -1093,8 +1095,10 @@ def test_level_and_profile_helpers() -> None:
     assert strict.level_ok(42)
     assert not strict.level_ok(43)
     assert not strict.level_ok(51)
-    assert lax.level_ok(51)
-    assert lax.level_ok(52)
+    assert lax.level_ok(51, 360) and lax.level_ok(52, 720)
+    assert not lax.level_ok(42, 721) and not lax.level_ok(50, 1080)
+    assert not lax.level_ok(51)  # unknown height: the level decides
+    assert strict.level_ok(41, 1080) and not strict.level_ok(51, 360)
     assert strict.profile_ok("High")
     assert strict.profile_ok("  high\t")
     assert strict.profile_ok("Constrained Baseline")
@@ -1569,7 +1573,7 @@ def test_group_equals_gen1_2_field_by_field_except_evidence_and_id() -> None:
     for gv, sv in zip(g.video, s.video, strict=True):
         assert gv.profiles == sv.profiles
         assert gv.max_level == sv.max_level
-        assert gv.enforce_level == sv.enforce_level
+        assert gv.level_free_height == sv.level_free_height
         assert gv.max_bit_depth == sv.max_bit_depth
         assert gv.allow_interlaced == sv.allow_interlaced
         assert gv.containers == sv.containers

@@ -275,6 +275,78 @@ export function rankMasters({ masters, mediaUrls, texts, inFrame, videoDuration,
   return rows;
 }
 
+// A media URL as the server sees it: full URL with query, fragment dropped (URL() canonicalises
+// the rest the same way resolveUrl and webRequest do).
+function urlKey(url) {
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    return u.href;
+  } catch {
+    return url;
+  }
+}
+
+// BF7.5: the audio rendition the page's player plays. Players often load the DEFAULT rendition's
+// playlist first and then switch, so a fetched playlist alone is ambiguous: the rendition whose
+// media segments the frame requested most recently wins; with no segment request, the only
+// rendition playlist fetched; otherwise null (unknown). URLs match by full URL (path and query);
+// the path alone counts only when it points to a single rendition, because proxies route every
+// playlist and segment through one path. Any tie is null, so the relay keeps its old rules.
+export function pageAudioChoice(audioRenditions, mediaUrls, texts, inFrame) {
+  const withUrl = audioRenditions.filter((a) => a.url);
+  const rows = [];
+  for (const a of withUrl) {
+    const pathUnique = withUrl.filter((b) => pathKey(b.url) === pathKey(a.url)).length === 1;
+    const fetched =
+      mediaUrls.find((u) => urlKey(u) === urlKey(a.url)) ||
+      (pathUnique ? mediaUrls.find((u) => pathKey(u) === pathKey(a.url)) : undefined);
+    if (!fetched) continue;
+    const segments = parseMediaPlaylist(texts[fetched] || "", fetched).segments;
+    rows.push({
+      url: a.url,
+      segs: new Set(segments.map(urlKey)),
+      paths: new Set(segments.map(pathKey)),
+      segLast: 0,
+    });
+  }
+  for (const r of inFrame) {
+    const key = urlKey(r.url);
+    let hit = rows.filter((row) => row.segs.has(key));
+    if (!hit.length) {
+      const byPath = rows.filter((row) => row.paths.has(pathKey(r.url)));
+      if (byPath.length === 1) hit = byPath;
+    }
+    for (const row of hit) row.segLast = Math.max(row.segLast, r.t);
+  }
+  const best = Math.max(0, ...rows.map((row) => row.segLast));
+  if (best > 0) {
+    const top = rows.filter((row) => row.segLast === best);
+    return top.length === 1 ? top[0].url : null;
+  }
+  return rows.length === 1 ? rows[0].url : null;
+}
+
+// BF7.5: the subtitle the page's player shows. A native text track in mode "showing" (matched by
+// label, then language) is certain; players that draw their own captions keep every native track
+// "disabled", so otherwise the subtitle file the frame fetched most recently wins. Null when
+// nothing was fetched, or when several files were and that is all of them (a preloading player).
+export function pageSubtitleChoice(subtitles, inFrame, textTracks = []) {
+  const low = (s) => (s || "").trim().toLowerCase();
+  const showing = textTracks.find((t) => t.mode === "showing");
+  if (showing) {
+    const hit =
+      (low(showing.label) && subtitles.find((s) => low(s.label) === low(showing.label))) ||
+      (low(showing.language) && subtitles.find((s) => low(s.language) === low(showing.language)));
+    if (hit) return hit.url;
+  }
+  const last = new Map();
+  for (const r of inFrame) last.set(r.url, Math.max(last.get(r.url) || 0, r.t));
+  const fetched = subtitles.filter((s) => last.has(s.url));
+  if (!fetched.length || (fetched.length > 1 && fetched.length === subtitles.length)) return null;
+  return fetched.reduce((a, b) => (last.get(b.url) > last.get(a.url) ? b : a)).url;
+}
+
 const PLAYLIST_URL_RE = /\.(m3u8|mpd)(\?|$)|m3u8/i;
 const PLAYLIST_CT_RE = /mpegurl|dash\+xml/i;
 const SUB_URL_RE = /\.(vtt|srt|ass|ssa)(\?|$)/i;

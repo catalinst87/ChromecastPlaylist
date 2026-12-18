@@ -114,6 +114,7 @@ class AudioRendition:
     default: bool = False
     autoselect: bool = False
     channels: str | None = None
+    active: bool = False  # the page's player plays this rendition (BF7.5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +126,7 @@ class CapturedSubtitle:
     language: str | None = None
     format: str = "vtt"
     default: bool = False
+    active: bool = False  # the page's player shows this track (BF7.5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,8 +492,11 @@ def _parse_audio(raw: object) -> tuple[AudioRendition, ...]:
                 default=_opt_bool(item, "default", "audio_renditions.default"),
                 autoselect=_opt_bool(item, "autoselect", "audio_renditions.autoselect"),
                 channels=_opt_str(item, "channels", 32, "audio_renditions.channels"),
+                active=_opt_bool(item, "active", "audio_renditions.active"),
             )
         )
+    if sum(r.active for r in items) > 1:
+        raise _invalid("audio_renditions.active")
     return tuple(items)
 
 
@@ -514,8 +519,11 @@ def _parse_subtitles(raw: object) -> tuple[CapturedSubtitle, ...]:
                 language=_opt_str(item, "language", 32, "subtitles.language"),
                 format=fmt,
                 default=_opt_bool(item, "default", "subtitles.default"),
+                active=_opt_bool(item, "active", "subtitles.active"),
             )
         )
+    if sum(s.active for s in items) > 1:
+        raise _invalid("subtitles.active")
     return tuple(items)
 
 

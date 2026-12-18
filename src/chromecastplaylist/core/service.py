@@ -5194,6 +5194,11 @@ class CoreService:
                 if isinstance(subtitle, ExternalSubtitle)
                 else None
             )
+            # BF7.5: the track the page shows beats the language rules; global off and a
+            # remembered choice for this page (below) still win.
+            shown = next((n for n, sub in enumerate(stream.subtitles) if sub.active), None)
+            if settings.subtitles_enabled and shown is not None:
+                subtitle_id = f"x:{shown}"
             audio = prefs.audio_index
             if not any(a.index == audio for a in info.audio):
                 audio = selection.audio_index

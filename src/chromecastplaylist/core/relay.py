@@ -551,6 +551,39 @@ def _parse_video_codec(codecs: str | None) -> tuple[str | None, int]:
     return None, 8
 
 
+_AVC_PROFILES = {
+    66: "baseline",
+    77: "main",
+    88: "extended",
+    100: "high",
+    110: "high 10",
+    122: "high 4:2:2",
+    244: "high 4:4:4 predictive",
+}
+"""H.264 ``profile_idc`` values and their ffprobe profile names (lower case)."""
+
+
+def _parse_avc_profile_level(codecs: str | None) -> tuple[str | None, int | None]:
+    """Return ``(ffprobe_profile_name, level_idc)`` of the first ``avc1.PPCCLL`` tag (else Nones).
+
+    ``level_idc`` is level x 10, the unit ffprobe reports. Legacy decimal tags (``avc1.66.30``) and
+    unknown profiles give ``None``: they cannot be judged.
+    """
+    for part in (codecs or "").split(","):
+        tag = part.strip().lower()
+        if not tag.startswith(("avc1.", "avc3.")):
+            continue
+        hexpart = tag[5:]
+        if len(hexpart) != 6 or any(c not in "0123456789abcdef" for c in hexpart):
+            return None, None
+        profile_idc, constraints, level_idc = (int(hexpart[i : i + 2], 16) for i in (0, 2, 4))
+        name = _AVC_PROFILES.get(profile_idc)
+        if name == "baseline" and constraints & 0x40:
+            name = "constrained baseline"
+        return name, level_idc or None
+    return None, None
+
+
 def _fits_any_trusted_box(
     width: int | None, height: int | None, fps: float | None, profile: CapabilityProfile
 ) -> bool:
@@ -568,6 +601,12 @@ def _variant_fits_directly(variant: StreamVariant, profile: CapabilityProfile) -
         return False
     if not limit.bit_depth_ok(bit_depth):
         return False
+    if codec == "h264":
+        avc_profile, level = _parse_avc_profile_level(variant.codecs)
+        if avc_profile is not None and not limit.profile_ok(avc_profile):
+            return False
+        if not limit.level_ok(level, variant.height):
+            return False
     if variant.width is None or variant.height is None:
         return True
     return limit.fits_trusted(variant.width, variant.height, variant.frame_rate)
@@ -579,8 +618,9 @@ def pick_variant(
     """Pick the single best HLS video variant within ``profile`` (L5).
 
     Preference order for video devices:
-    1. Highest resolution/bandwidth variant whose codec, bit depth, size and fps fit a trusted tier
-       of ``profile`` (can be remuxed without video transcoding).
+    1. Highest resolution/bandwidth variant whose codec, bit depth, H.264 profile and level (from
+       ``CODECS``), size and fps fit a trusted tier of ``profile`` (can be remuxed without video
+       transcoding; for example 720p or 1080p at level 4.1 over 1080p High 5.0 on Gen1).
     2. Highest resolution/bandwidth variant whose size and fps fit a trusted tier of ``profile``
        (avoids downscaling if transcoding is needed, e.g. 1080p HEVC over 4K HEVC on Gen1).
     3. Lowest excess resolution/bandwidth variant when every variant exceeds the device's cap.
@@ -628,12 +668,28 @@ def pick_audio_rendition(
     preferred_languages: Sequence[str] = (),
     audio_name: str | None = None,
 ) -> AudioRendition | None:
-    """Pick the single audio rendition matching ``variant.audio_group`` (L5)."""
+    """Pick the single audio rendition matching ``variant.audio_group`` (L5).
+
+    Order: the rendition the page's player plays (``active``; in another group, the candidate with
+    its name, then its language, BF7.5), ``audio_name``, the preferred languages, DEFAULT,
+    AUTOSELECT, the first.
+    """
     if variant is None or not variant.audio_group or not renditions:
         return None
     candidates = [r for r in renditions if r.group_id == variant.audio_group]
     if not candidates:
         return None
+    page = next((r for r in renditions if r.active), None)
+    if page is not None:
+        if page in candidates:
+            return page
+        for r in candidates:
+            if r.name.strip().lower() == page.name.strip().lower():
+                return r
+        page_key = language_key(page.language)
+        for r in candidates:
+            if page_key is not None and language_key(r.language) == page_key:
+                return r
     if audio_name:
         target = audio_name.strip().lower()
         for r in candidates:
@@ -1268,10 +1324,13 @@ class LoopbackRelay:
             if state.picked_variant and state.picked_variant.width and state.picked_variant.height
             else "auto"
         )
+        picked = state.picked_audio
         log.info(
-            "relay session registered (kind=%s, variant=%s, subtitles=%d)",
+            "relay session registered (kind=%s, variant=%s, audio=%s%s, subtitles=%d)",
             stream.kind.value,
             dim,
+            (picked.language or picked.name) if picked is not None else "none",
+            " (page choice)" if picked is not None and picked.active else "",
             len(sub_urls),
         )
         return RelaySession(

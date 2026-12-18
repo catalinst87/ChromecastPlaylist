@@ -29,7 +29,7 @@ def video_problems(media: MediaInfo, profile: CapabilityProfile, index: int) -> 
         problems.append("profile")
     if (
         stream.codec in ("h264", "hevc")
-        and limit.enforce_level
+        and stream.height > limit.level_free_height
         and limit.max_level is not None
         and stream.level is not None
         and stream.level > 0

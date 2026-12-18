@@ -190,7 +190,7 @@ def _video_issues(video: VideoStream, profile: CapabilityProfile) -> list[str]:
         issues.append(make_reason("video_codec_unverified", video.codec))
     if not limit.profile_ok(video.profile):
         issues.append(make_reason("video_profile_unsupported", video.profile or "unknown"))
-    if video.codec in _LEVEL_DIVISOR and not limit.level_ok(video.level):
+    if video.codec in _LEVEL_DIVISOR and not limit.level_ok(video.level, video.height):
         issues.append(make_reason("video_level_too_high", _level_text(video.codec, video.level)))
     if not limit.bit_depth_ok(video.bit_depth):
         issues.append(make_reason("video_bit_depth", video.bit_depth))

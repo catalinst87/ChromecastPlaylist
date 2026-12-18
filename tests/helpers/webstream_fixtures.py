@@ -87,6 +87,23 @@ def _mime_for(path: Path) -> str:
     return guessed or "application/octet-stream"
 
 
+# BF7.4 boundaries: episode link hrefs per case (episode N is the Nth link).
+CARRY_LINKS: dict[str, list[str]] = {
+    "link-sets-audio": ["?ep=1&audio=sub", "?ep=2&audio=sub"],
+    "relative-absolute": [
+        "?ep=1",
+        "/watch/carry/relative-absolute?ep=2",
+        "{site}/watch/carry/x?ep=3",
+    ],
+    "other-path": ["/watch/other-show?ep=1", "/watch/other-show?ep=2"],
+    "other-host": ["{player}/watch/carry/x?ep=1", "{player}/watch/carry/x?ep=2", "?ep=3", "?ep=4"],
+    "encoded": ["?ep=1&name=caf%C3%A9+x%20y", "?ep=2&name=caf%C3%A9+x%20y"],
+    "episode-param": ["?episode=1", "?episode=2"],
+    "upper-ep": ["?EP=1", "?EP=2"],
+    "fragment": ["?ep=1#player", "?ep=2#player"],
+    "path": ["/watch/show/1", "/watch/show/2"],
+}
+
 # BF7.1.3 decoys: each case's body after the <h1>; the expected poster is named in the test.
 COVER_DECOYS: dict[str, str] = {
     # A cover class on a wide image is not a cover: the plain portrait near the title wins.
@@ -127,6 +144,20 @@ COVER_DECOYS: dict[str, str] = {
     # JSON-LD still comes before any hint.
     "jsonld": """
     <img class="object-cover" src="/img/a/near.png?s=220x330" width="68" height="102">""",
+    # BF7.3.2, the real miruro page: JSON-LD TVSeries.image is the show's wide banner, og:image
+    # too; the small object-cover image under /cover/ must win over both.
+    "jsonld-banner": """
+    <img src="/img/file/anilistcdn/media/anime/cover/large/bx172192.png" alt=""
+         width="68" height="102" loading="lazy" decoding="async"
+         class="size-full object-cover svelte-1sw9d0m">""",
+    # BF7.3.2 boundaries: a square JSON-LD image is not wider than tall and still wins; a wide
+    # partOfSeries.image is skipped like a wide TVSeries.image; with no portrait image on the
+    # page a wide JSON-LD image falls through to og:image.
+    "jsonld-square": """
+    <img class="object-cover" src="/img/a/near.png?s=220x330" width="68" height="102">""",
+    "jsonld-part-banner": """
+    <img class="object-cover" src="/img/a/near.png?s=220x330" width="68" height="102">""",
+    "jsonld-banner-only": "",
     # A hidden (display: none) cover is skipped.
     "hidden": """
     <img class="cover" src="/img/a/hidden.png?s=250x375" width="68" height="102"
@@ -164,6 +195,7 @@ class FixtureSite:
         site_app.router.add_get("/watch/starfall-academy/{ep}", self._episode_page)
         site_app.router.add_get("/watch/preroll", self._preroll_page)
         site_app.router.add_get("/watch/plain", self._plain_page)
+        site_app.router.add_get("/watch/page-choice", self._page_choice_page)
         site_app.router.add_get("/watch/drm-hls", self._drm_hls_page)
         site_app.router.add_get("/watch/drm-eme", self._drm_eme_page)
         site_app.router.add_get("/watch/fullscreen", self._fullscreen_page)
@@ -174,6 +206,9 @@ class FixtureSite:
         site_app.router.add_get("/watch/polled-ad-flood", self._polled_ad_flood_page)
         site_app.router.add_get("/watch/iframe-nav", self._iframe_nav_page)
         site_app.router.add_get("/watch/edge-cases", self._edge_cases_page)
+        site_app.router.add_get("/watch/carry-params", self._carry_params_page)
+        site_app.router.add_get("/watch/carry/{case}", self._carry_case_page)
+        site_app.router.add_get("/watch/card-titles", self._card_titles_page)
         site_app.router.add_get("/watch/buttons-only", self._buttons_only_page)
         site_app.router.add_get("/watch/dash-drm", self._dash_drm_page)
         site_app.router.add_get("/watch/unfetched-child-drm", self._unfetched_child_drm_page)
@@ -395,6 +430,36 @@ class FixtureSite:
 </html>"""
         return web.Response(text=html, content_type="text/html")
 
+    async def _page_choice_page(self, _request: web.Request) -> web.Response:
+        # BF7.5: the player plays the non-default "Japanese" rendition (its playlist and segments
+        # are fetched after the master; "English" is DEFAULT=YES) and draws its own captions from
+        # a fetched French file (no <track>, so no native track shows).
+        html = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Page Choice</title></head>
+<body>
+  <main>
+    <h1>Page Choice</h1>
+    <video id="v" width="640" height="360" muted autoplay playsinline controls></video>
+  </main>
+  <script src="/minihls.js"></script>
+  <script>
+    const v = document.getElementById("v");
+    const hls = new MiniHls(v, "/media/main/master.m3u8");
+    hls.load().then(async () => {
+      await fetch("/media/main/v_low.m3u8");
+      await fetch("/media/main/init_low.mp4");
+      await fetch("/media/main/seg_low_000.m4s");
+      await fetch("/media/subs_fr.vtt");
+      document.body.dataset.fetched = "1";
+    });
+    hls.attach();
+    v.play().catch(() => {});
+  </script>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
     async def _drm_hls_page(self, _request: web.Request) -> web.Response:
         html = f"""<!doctype html>
 <html>
@@ -521,12 +586,24 @@ class FixtureSite:
         body = COVER_DECOYS.get(case)
         if body is None:
             raise web.HTTPNotFound()
+        ld_image = {
+            "jsonld": "/media/poster_portrait.png",
+            "jsonld-banner": "/img/banner/wide.png",
+            "jsonld-banner-only": "/img/banner/wide.png",
+            "jsonld-square": "/img/ld/square.png?s=300x300",
+        }
         ld = ""
-        if case == "jsonld":
+        if case in ld_image:
             ld = (
                 '<script type="application/ld+json">{"@context": "https://schema.org",'
                 ' "@type": "TVSeries", "name": "Harbor Lights",'
-                ' "image": "/media/poster_portrait.png"}</script>'
+                f' "image": "{ld_image[case]}"}}</script>'
+            )
+        elif case == "jsonld-part-banner":
+            ld = (
+                '<script type="application/ld+json">{"@context": "https://schema.org",'
+                ' "@type": "TVEpisode", "name": "Episode 2", "partOfSeries": {"@type":'
+                ' "TVSeries", "name": "Harbor Lights", "image": "/img/banner/wide.png"}}</script>'
             )
         html = f"""<!doctype html>
 <html>
@@ -784,6 +861,78 @@ class FixtureSite:
     fetch("/sub/bom.srt").catch(() => {{}});
     fetch("/sub/bom.ass").catch(() => {{}});
   </script>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _carry_params_page(self, _request: web.Request) -> web.Response:
+        # BF7.4: episode links carry only the episode (and their own server=2); the page URL
+        # holds the user's choice (audio=dub, server=1), which a switch must keep.
+        items = "".join(
+            f'<li><a href="/watch/carry-params?ep={n}&server=2"'
+            f"{' aria-current=page' if n == 11 else ''}>Episode {n}</a></li>"
+            for n in (1, 11, 12)
+        )
+        html = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Dub Show - Episode 11</title></head>
+<body>
+  <main>
+    <h1>Dub Show</h1>
+    <video id="v" width="640" height="360" src="/media/plain.mp4"
+           muted autoplay playsinline controls></video>
+    <ul class="eps">{items}</ul>
+  </main>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _card_titles_page(self, _request: web.Request) -> web.Response:
+        # Episode cards: number, title and a description as separate blocks in one link.
+        cards = {
+            17: "The Black Dragon Descends -Pen Draig-",
+            18: "The Will of the People Shines Bright -Resistance-",
+        }
+        items = "".join(
+            f'<li><a href="/watch/card-titles?ep={n}"><div>Episode {n}</div> '
+            f"<div>{t}</div> <p>Doc bursts into battle in mysterious armor.</p></a></li>"
+            for n, t in cards.items()
+        )
+        html = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Card Show - Episode 1</title></head>
+<body>
+  <main>
+    <h1>Card Show</h1>
+    <video id="v" width="640" height="360" src="/media/plain.mp4"
+           muted autoplay playsinline controls></video>
+    <ul class="eps">{items}</ul>
+  </main>
+</body>
+</html>"""
+        return web.Response(text=html, content_type="text/html")
+
+    async def _carry_case_page(self, request: web.Request) -> web.Response:
+        # BF7.4 boundaries: the episode links of each CARRY_LINKS case; the page query is the
+        # test's choice. {site} and {player} expand to the two fixture origins.
+        hrefs = CARRY_LINKS.get(request.match_info["case"])
+        if hrefs is None:
+            raise web.HTTPNotFound()
+        items = "".join(
+            f'<li><a href="{h.format(site=self.site_origin, player=self.player_origin)}">'
+            f"Episode {n}</a></li>"
+            for n, h in enumerate(hrefs, start=1)
+        )
+        html = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Carry Show - Episode 1</title></head>
+<body>
+  <main>
+    <h1>Carry Show</h1>
+    <video id="v" width="640" height="360" src="/media/plain.mp4"
+           muted autoplay playsinline controls></video>
+    <ul class="eps">{items}</ul>
+  </main>
 </body>
 </html>"""
         return web.Response(text=html, content_type="text/html")

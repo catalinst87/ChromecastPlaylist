@@ -163,7 +163,43 @@ def test_gen1_plays_720p60_and_1080p30_and_a_level_51_flag_on_small_content() ->
     assert plan(media(videos=(vid(1920, 1080, 30),)), GEN1_2).mode is D
     assert plan(media(videos=(vid(1920, 1080, 29.97),)), GEN1_2).mode is D
     assert plan(media(videos=(vid(640, 360, 24, level=51),)), GEN1_2).mode is D
-    assert plan(media(videos=(vid(1920, 1080, 30, level=51),)), GEN1_2).mode is D
+    assert plan(media(videos=(vid(1280, 720, 30, level=51),)), GEN1_2).mode is D
+
+
+@pytest.mark.parametrize("allow_direct", [True, False])
+def test_gen1_transcodes_1080p_above_level_41_and_copies_main_40(allow_direct: bool) -> None:
+    # BF7.3 [HW]: 1080p High at level 5.0 stalls on Gen1 (also relabelled to 4.1); Main 4.0 plays.
+    choices = PlanChoices(allow_direct=allow_direct)
+    high50 = video(width=1920, height=1080, fps=23.976, profile="High", level=50)
+    result = plan(media(videos=(high50,)), GEN1_2, choices)
+    assert result.mode is V
+    assert "video_level_too_high:5.0" in result.reasons
+    main40 = video(width=1920, height=1080, fps=23.976, profile="Main", level=40)
+    copied = plan(media(videos=(main40,)), GEN1_2, choices)
+    assert copied.mode is (D if allow_direct else REMUX)
+    assert not any(r.startswith("video_") for r in copied.reasons)
+    # the first line above 720 is judged; 720 itself is not
+    assert plan(media(videos=(vid(1280, 721, 24, level=42),)), GEN1_2).mode is V
+    assert plan(media(videos=(vid(1280, 720, 24, level=42),)), GEN1_2).mode is D
+
+
+def test_gen1_level_rule_edges_and_other_profiles_stay_strict() -> None:
+    # BF7.3: unknown levels still copy at 1080p; level 4.1 copies; portrait counts its height.
+    for unknown in (None, 0, -99):
+        assert plan(media(videos=(vid(1920, 1080, 24, level=unknown),)), GEN1_2).mode is D
+    assert plan(media(videos=(vid(1920, 1080, 30, level=41),)), GEN1_2).mode is D
+    portrait = plan(media(videos=(vid(1080, 1920, 30, level=50),)), GEN1_2)
+    assert portrait.mode is V and "video_level_too_high:5.0" in portrait.reasons
+    assert plan(media(videos=(vid(1920, 800, 24, level=50),)), GEN1_2).mode is V
+    # every other profile judges the level at every height, as before
+    gen3 = PROFILES["gen3"]
+    assert plan(media(videos=(vid(640, 360, 24, level=51),)), gen3).mode is V
+    # a group with Gen1 takes the stricter rule of its members
+    group = group_profile([GEN1_2, gen3])
+    assert plan(media(videos=(vid(640, 360, 24, level=51),)), group).mode is V
+    gen1_only = group_profile([GEN1_2, GEN1_2])
+    assert plan(media(videos=(vid(640, 360, 24, level=51),)), gen1_only).mode is D
+    assert plan(media(videos=(vid(1920, 1080, 24, level=50),)), gen1_only).mode is V
 
 
 def test_level_is_only_judged_for_h264_and_hevc() -> None:
@@ -603,6 +639,7 @@ GEN1_CASES = [
     ("mp4 ac3 5.1 plays", media("mp4", None, (audio("ac3", 6),)), DIRECT, "mp4"),
     ("mp4 mp3 plays", media("mp4", None, (audio("mp3", 2),)), DIRECT, "mp4"),
     ("level 5.1 on 360p plays", media("mp4", (vid(640, 360, 24, level=51),)), DIRECT, "mp4"),
+    ("level 5.0 on 1080p stalls", media("mp4", (vid(1920, 1080, 24, level=50),)), VIDEO_T, "mp4"),
     ("moov at end", media("mp4", faststart=False), REMUX, "mp4"),
     ("dts needs aac", media("mp4", None, (audio("dts", 6),)), AUDIO_T, "mp4"),
     ("aac 5.1 not measured", media("mp4", None, (audio("aac", 6),)), AUDIO_T, "mp4"),
@@ -657,7 +694,7 @@ def clean_stream_for(profile: CapabilityProfile, codec: str):  # type: ignore[no
         tier.height,
         min(tier.fps, 24.0),
         profile=sorted(limit.profiles)[-1] if limit.profiles else "Main",
-        level=limit.max_level if limit.enforce_level else None,
+        level=limit.max_level,
         bit_depth=min(8, limit.max_bit_depth),
     )
 
@@ -724,13 +761,14 @@ def test_one_fault_defeats_direct_play(profile: CapabilityProfile, codec: str, f
 def test_level_above_the_enforced_maximum_defeats_direct_play() -> None:
     for profile in VIDEO_PROFILES:
         limit = profile.video_limit("h264")
-        if limit is None or not limit.enforce_level or limit.max_level is None:
+        if limit is None or limit.max_level is None:
             continue
         stream = clean_stream_for(profile, "h264")
         assert stream is not None
         ok = plan(media("mp4", (stream,)), profile)
         bad = plan(media("mp4", (replace(stream, level=limit.max_level + 1),)), profile)
-        assert ok.mode is DIRECT and bad.mode is VIDEO_T, profile.id
+        free = stream.height <= limit.level_free_height  # small pictures: the level is not judged
+        assert ok.mode is DIRECT and bad.mode is (DIRECT if free else VIDEO_T), profile.id
 
 
 # ---------------------------------------------------------------------------------------------

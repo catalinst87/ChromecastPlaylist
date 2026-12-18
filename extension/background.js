@@ -9,6 +9,7 @@
 //   pair_cancel, state {enabled}, ping -> pong, unpair
 //   stream {id, tab_id, page_url, domain, kind, master_url, headers, variants, audio_renditions,
 //           subtitles, server_label, metadata, episodes, poster, favicon}
+//           (audio_renditions[] and subtitles[] carry `active: true` on the page's choice, BF7.5)
 //     -> stream_ack {id, ok, code?, message?}
 // Secrets (token, captured headers, signed URLs) are never logged.
 
@@ -20,6 +21,8 @@ import {
   isDashDrm,
   langLabel,
   normaliseUrl,
+  pageAudioChoice,
+  pageSubtitleChoice,
   parseMaster,
   parseMediaPlaylist,
   rankMasters,
@@ -537,6 +540,8 @@ async function encodePosterCandidate(candidate) {
     const bmp = await createImageBitmap(blob);
     try {
       if (bmp.width < 64 || bmp.height < 64) return null;
+      // BF7.3.2: some sites put the show's wide banner in JSON-LD; a poster is never landscape.
+      if (candidate.source === "jsonld" && bmp.width > bmp.height) return null;
       const scale = Math.min(1, 320 / bmp.width, 480 / bmp.height);
       const w = Math.max(32, Math.round(bmp.width * scale));
       const h = Math.max(32, Math.round(bmp.height * scale));
@@ -752,7 +757,9 @@ async function inspectFrameOnce(tabId, frameId, documentId, video) {
     const req = inFrame.filter((r) => r.url === top.url).at(-1);
     picked = { kind: "hls", url: top.url, headers: req?.headers || {} };
     variants = top.parsed.variants;
-    audioRenditions = top.parsed.audioRenditions;
+    // BF7.5: mark the rendition the page's player plays, so the app casts the same audio.
+    const playing = pageAudioChoice(top.parsed.audioRenditions, mediaUrls, texts, inFrame);
+    audioRenditions = top.parsed.audioRenditions.map((a) => ({ ...a, active: a.url !== null && a.url === playing }));
     hlsSubtitles = top.parsed.subtitles;
   } else if (mediaUrls.length) {
     const lastMedia = mediaUrls.at(-1);
@@ -808,6 +815,10 @@ async function inspectFrameOnce(tabId, frameId, documentId, video) {
       default: false,
     });
   }
+
+  // BF7.5: mark the subtitle the page shows, so the app turns the same one on.
+  const shown = pageSubtitleChoice(subtitles, inFrame, video?.textTracks || []);
+  for (const s of subtitles) s.active = s.url === shown;
 
   return { drm: false, picked, variants, audioRenditions, subtitles };
 }

@@ -380,6 +380,10 @@ def test_hls_cross_origin_iframe_capture_sends_full_stream_with_history_and_post
     assert any(u.endswith("/media/subs_es.vtt") for u in sub_urls)
     assert not any("thumbs.vtt" in u for u in sub_urls)
     assert {s.label for s in stream.subtitles} >= {"English", "French", "Spanish"}
+    # BF7.5: the native <track default> shows (mode "showing"), so English is the page's choice
+    # even though French was fetched later; no audio rendition's playlist was played.
+    assert [s.url.rsplit("/", 1)[-1] for s in stream.subtitles if s.active] == ["subs_en.vtt"]
+    assert not any(a.active for a in stream.audio_renditions)
     assert stream.server_label == "HD-1"
     assert stream.metadata.title == "Starfall Academy"
     assert stream.metadata.season == 1
@@ -459,6 +463,36 @@ def test_plain_mp4_skips_thumbnail_track_rejects_opaque_ep_id_and_uses_og_poster
     assert (stream.poster.width, stream.poster.height) == (320, 180)
 
 
+def test_stream_marks_the_audio_rendition_and_subtitle_the_page_plays(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """BF7.5: network evidence names the page's choice: the non-default rendition whose segments
+    the player fetched, and the caption file it fetched (no native track shows)."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+
+    page = ctx.new_page()
+    page.goto(f"{fixture_site.site_origin}/watch/page-choice")
+    expect(page.locator("body[data-fetched='1']")).to_be_attached(timeout=10000)
+    btn = page.locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+
+    stream = listener.listener.last_stream
+    assert stream is not None
+    assert stream.master_url.endswith("/media/main/master.m3u8")
+    assert [(a.name, a.default, a.active) for a in stream.audio_renditions] == [
+        ("English", True, False),
+        ("Japanese", False, True),
+    ]
+    assert [s.url.rsplit("/", 1)[-1] for s in stream.subtitles if s.active] == ["subs_fr.vtt"]
+    assert any(s.url.endswith("/media/subs_es.vtt") and not s.active for s in stream.subtitles)
+
+
 def test_portrait_img_near_title_is_picked_over_header_image(
     panel: Page,
     listener: Listener,
@@ -520,6 +554,10 @@ def test_cover_hints_pick_the_small_cover_over_larger_decoys(
         ("no-segment", "og", None),
         ("path-only", "img", (248, 372)),
         ("jsonld", "jsonld", None),
+        ("jsonld-banner", "img", (230, 326)),
+        ("jsonld-square", "jsonld", (300, 300)),
+        ("jsonld-part-banner", "img", (220, 330)),
+        ("jsonld-banner-only", "og", None),
         ("hidden", "img", (210, 315)),
     ],
 )
@@ -534,7 +572,8 @@ def test_cover_hint_decoys_do_not_win(
 ) -> None:
     """BF7.1.3 boundaries: a hint never bypasses the portrait, natural-size, visibility and
     region checks; the class tier comes before the path tier and the nearest image wins in a
-    tier; only a real ``cover``/``covers`` path segment counts; JSON-LD stays first."""
+    tier; only a real ``cover``/``covers`` path segment counts; JSON-LD stays first unless its
+    image is wider than tall (BF7.3.2: miruro's JSON-LD image is the show's banner)."""
     ctx, _ext_id = browser_context
     _connect(panel, listener)
 
@@ -734,6 +773,255 @@ def test_polled_ad_master_flood_over_40_unique_urls_still_picks_main_stream(
     stream = listener.listener.last_stream
     assert stream is not None
     assert stream.master_url.endswith("/media/main/master.m3u8"), stream.master_url
+
+
+def test_page_audio_and_subtitle_choice_helpers(
+    panel: Page, browser_context: tuple[BrowserContext, str]
+) -> None:
+    """BF7.5: shapes seen on a real page: the player loads the DEFAULT (Japanese) rendition's
+    playlist first, switches to English and fetches only English segments (opaque URLs); captions
+    are drawn by the page with every native track "disabled"."""
+    _ctx, ext_id = browser_context
+    result = panel.evaluate(
+        """async (base) => {
+            const mod = await import(`${base}/capture.js`);
+            const c = "https://cdn.example/";
+            const req = (url, t) => ({ url, t });
+            const ja = { url: c + "a1", name: "Japanese", default: true };
+            const en = { url: c + "a2", name: "English" };
+            const texts = {
+                [c + "a1"]: "#EXTM3U\\n#EXTINF:6,\\n" + c + "s/j1\\n#EXTINF:6,\\n" + c + "s/j2\\n",
+                [c + "a2"]: "#EXTM3U\\n#EXTINF:6,\\n" + c + "s/e1\\n#EXTINF:6,\\n" + c + "s/e2\\n",
+            };
+            const media = [c + "a1", c + "a2"];
+            const switched = [
+                req(c + "a1", 1), req(c + "a2", 2), req(c + "s/e1", 3), req(c + "s/e2", 4),
+            ];
+            const sub = (u, label, language) => ({ url: c + u, label, language });
+            const subs = [sub("en.vtt", "English", "en"), sub("fr.vtt", "French", "fr")];
+            const off = [{ label: "English", language: "en", mode: "disabled" }];
+            return {
+                switched: mod.pageAudioChoice([ja, en], media, texts, switched),
+                // Japanese segments after English: the user switched back on the page.
+                back: mod.pageAudioChoice(
+                    [ja, en], media, texts, [...switched, req(c + "s/j2", 9)]
+                ),
+                onlyPlaylist: mod.pageAudioChoice([ja, en], [c + "a2"], texts, [req(c + "a2", 2)]),
+                bothNoSegs: mod.pageAudioChoice([ja, en], media, texts, switched.slice(0, 2)),
+                noUrl: mod.pageAudioChoice([{ name: "Muxed", url: null }], [], {}, []),
+                subFetched: mod.pageSubtitleChoice(subs, [req(c + "fr.vtt", 5)], off),
+                subLatest: mod.pageSubtitleChoice(
+                    [...subs, sub("de.vtt", "German", "de")],
+                    [req(c + "fr.vtt", 5), req(c + "en.vtt", 7)],
+                    off,
+                ),
+                subPreloaded: mod.pageSubtitleChoice(
+                    subs, [req(c + "fr.vtt", 5), req(c + "en.vtt", 5)]
+                ),
+                subNone: mod.pageSubtitleChoice(subs, [], off),
+                subShowing: mod.pageSubtitleChoice(subs, [req(c + "fr.vtt", 5)], [
+                    { label: "english", language: "", mode: "showing" },
+                ]),
+                subShowingLang: mod.pageSubtitleChoice(subs, [], [
+                    { label: "Native FR", language: "FR", mode: "showing" },
+                ]),
+                subShowingUnknown: mod.pageSubtitleChoice(subs, [req(c + "fr.vtt", 5)], [
+                    { label: "Other", language: "xx", mode: "showing" },
+                ]),
+            };
+        }""",
+        f"chrome-extension://{ext_id}",
+    )
+    c = "https://cdn.example/"
+    assert result == {
+        "switched": c + "a2",
+        "back": c + "a1",
+        "onlyPlaylist": c + "a2",
+        "bothNoSegs": None,
+        "noUrl": None,
+        "subFetched": c + "fr.vtt",
+        "subLatest": c + "en.vtt",
+        "subPreloaded": None,
+        "subNone": None,
+        "subShowing": c + "en.vtt",
+        "subShowingLang": c + "fr.vtt",
+        "subShowingUnknown": c + "fr.vtt",
+    }
+
+
+def test_page_audio_choice_is_unknown_when_urls_differ_only_by_query(
+    panel: Page, browser_context: tuple[BrowserContext, str]
+) -> None:
+    """BF7.5: a proxy routes every playlist and segment through one path (the URL differs only by
+    query). Segment evidence then matches every rendition alike, so the choice is unknown (null),
+    never simply the first-listed rendition: a false page choice beats the preferred audio
+    languages and DEFAULT in the relay. Two renditions sharing one segment are a tie, too."""
+    _ctx, ext_id = browser_context
+    result = panel.evaluate(
+        """async (base) => {
+            const mod = await import(`${base}/capture.js`);
+            const p = "https://proxy.example/m3u8-proxy?u=";
+            const en = { url: p + "a-en", name: "English" };
+            const ja = { url: p + "a-ja", name: "Japanese", default: true };
+            const pl = (seg) => "#EXTM3U\\n#EXTINF:6,\\n" + p + seg + "\\n";
+            const texts = { [p + "v"]: pl("sv1"), [en.url]: pl("se1"), [ja.url]: pl("sj1") };
+            const media = [p + "v", ja.url, en.url];
+            const reqs = [p + "v", ja.url, en.url, p + "sv1", p + "sj1"].map((url, i) => ({
+                url, t: i + 1,
+            }));
+            const c = "https://cdn.example/";
+            const shared = "#EXTM3U\\n#EXTINF:6,\\n" + c + "s/shared\\n";
+            return {
+                proxied: mod.pageAudioChoice([en, ja], media, texts, reqs),
+                tie: mod.pageAudioChoice(
+                    [{ url: c + "a1" }, { url: c + "a2" }],
+                    [c + "a1", c + "a2"],
+                    { [c + "a1"]: shared, [c + "a2"]: shared },
+                    [{ url: c + "s/shared", t: 5 }],
+                ),
+            };
+        }""",
+        f"chrome-extension://{ext_id}",
+    )
+    # The page plays Japanese (only its segment was fetched); English must not be reported.
+    assert result["proxied"] in (None, "https://proxy.example/m3u8-proxy?u=a-ja")
+    assert result["tie"] is None
+
+
+def test_page_audio_choice_ties_are_unknown_and_unique_paths_still_match(
+    panel: Page, browser_context: tuple[BrowserContext, str]
+) -> None:
+    """BF7.5 D1 regression: a shared segment fetched last is a tie (null); a later segment unique
+    to one rendition decides; on a proxy path a later video segment does not erase the choice; a
+    query that differs from the playlist (cache-buster, LL-HLS) still matches when the path points
+    to one rendition only."""
+    _ctx, ext_id = browser_context
+    result = panel.evaluate(
+        """async (base) => {
+            const mod = await import(`${base}/capture.js`);
+            const c = "https://cdn.example/";
+            const a1 = { url: c + "a1" };
+            const a2 = { url: c + "a2" };
+            const pl = (...segs) => "#EXTM3U\\n" + segs.map((s) => "#EXTINF:6,\\n" + s).join("\\n");
+            const shared = {
+                [c + "a1"]: pl(c + "init", c + "s1"),
+                [c + "a2"]: pl(c + "init", c + "s2"),
+            };
+            const media = [c + "a1", c + "a2"];
+            const r = (url, t) => ({ url, t });
+            const p = "https://proxy.example/m3u8-proxy?u=";
+            const en = { url: p + "a-en" };
+            const ja = { url: p + "a-ja" };
+            const ptexts = {
+                [p + "v"]: pl(p + "sv1", p + "sv2"),
+                [en.url]: pl(p + "se1"),
+                [ja.url]: pl(p + "sj1"),
+            };
+            return {
+                sharedLast: mod.pageAudioChoice([a1, a2], media, shared,
+                    [r(c + "s2", 3), r(c + "init", 4)]),
+                uniqueAfterShared: mod.pageAudioChoice([a1, a2], media, shared,
+                    [r(c + "init", 3), r(c + "s2", 4)]),
+                proxyVideoLast: mod.pageAudioChoice([en, ja], [p + "v", en.url, ja.url], ptexts,
+                    [r(p + "sj1", 5), r(p + "sv2", 6)]),
+                queryFallback: mod.pageAudioChoice([a1, a2], [c + "a1", c + "a2?_HLS_msn=4"],
+                    { [c + "a1"]: pl(c + "s1"), [c + "a2?_HLS_msn=4"]: pl(c + "s2") },
+                    [r(c + "s1", 3), r(c + "s2?cb=9", 4)]),
+            };
+        }""",
+        f"chrome-extension://{ext_id}",
+    )
+    assert result["sharedLast"] is None
+    assert result["uniqueAfterShared"] == "https://cdn.example/a2"
+    assert result["proxyVideoLast"] == "https://proxy.example/m3u8-proxy?u=a-ja"
+    assert result["queryFallback"] == "https://cdn.example/a2"
+
+
+def test_page_audio_choice_exact_urls_survive_proxies_switches_and_live_queries(
+    panel: Page, browser_context: tuple[BrowserContext, str]
+) -> None:
+    """BF7.5 D1 break-it: on one proxy path, unique queries still identify the rendition across a
+    switch with interleaved video segments, whatever the listing order; a cache-busted segment on
+    the shared path is no evidence; LL-HLS `_HLS_msn` playlists and fragments still match; identical
+    URIs, byte ranges of one file and same-time requests are ties (null)."""
+    _ctx, ext_id = browser_context
+    result = panel.evaluate(
+        """async (base) => {
+            const mod = await import(`${base}/capture.js`);
+            const pl = (...segs) => "#EXTM3U\\n" + segs.map((s) => "#EXTINF:6,\\n" + s).join("\\n");
+            const r = (url, t) => ({ url, t });
+            const c = "https://cdn.example/";
+            const a1 = { url: c + "a1" };
+            const a2 = { url: c + "a2" };
+            const p = "https://proxy.example/m3u8-proxy?u=";
+            const en = { url: p + "a-en", name: "English" };
+            const ja = { url: p + "a-ja", name: "Japanese", default: true };
+            const pt = {
+                [p + "v"]: pl(p + "sv1", p + "sv2", p + "sv3"),
+                [en.url]: pl(p + "se1", p + "se2"),
+                [ja.url]: pl(p + "sj1", p + "sj2"),
+            };
+            const pm = [p + "v", ja.url, en.url];
+            const msn = "?_HLS_msn=5&_HLS_part=0";
+            const enc = (s) => p + encodeURIComponent("https://o.example/" + s);
+            const br = (o) =>
+                "#EXTM3U\\n#EXTINF:6,\\n#EXT-X-BYTERANGE:100@" + o + "\\n" + c + "all.mp4";
+            return {
+                proxySwitch: mod.pageAudioChoice([ja, en], pm, pt, [
+                    r(p + "v", 1), r(ja.url, 2), r(p + "sj1", 3), r(p + "sv1", 4), r(en.url, 5),
+                    r(p + "se1", 6), r(p + "sv2", 7), r(p + "se2", 8), r(p + "sv3", 9),
+                ]),
+                proxyBackEnListedFirst: mod.pageAudioChoice([en, ja], pm, pt, [
+                    r(ja.url, 2), r(p + "sj1", 3), r(en.url, 5), r(p + "se1", 6),
+                    r(p + "sj2", 7), r(p + "sv2", 8),
+                ]),
+                proxyCacheBuster: mod.pageAudioChoice([en, ja], pm, pt,
+                    [r(p + "sj1", 3), r(p + "se1&cb=9", 6)]),
+                proxyOnlyBusted: mod.pageAudioChoice([en, ja], pm, pt, [r(p + "se1&cb=9", 6)]),
+                proxyOneFetched: mod.pageAudioChoice([en, ja], [p + "v", ja.url], pt,
+                    [r(p + "sj1", 3), r(p + "sv1", 4)]),
+                live: mod.pageAudioChoice([a1, a2], [c + "a1" + msn, c + "a2" + msn], {
+                    [c + "a1" + msn]: pl(c + "j/101.m4s"),
+                    [c + "a2" + msn]: pl(c + "e/101.m4s"),
+                }, [
+                    r(c + "j/101.m4s", 3), r(c + "e/101.m4s", 4),
+                    r(c + "e/101.m4s?_HLS_part=1", 5),
+                ]),
+                frag: mod.pageAudioChoice([{ url: c + "a1#x" }, { url: c + "a2#y" }],
+                    [c + "a1", c + "a2"],
+                    { [c + "a1"]: pl(c + "s1#t=0"), [c + "a2"]: pl(c + "s2") },
+                    [r(c + "s1", 2), r(c + "s2#z", 3)]),
+                encoded: mod.pageAudioChoice([{ url: enc("en.m3u8") }, { url: enc("ja.m3u8") }],
+                    [enc("ja.m3u8"), enc("en.m3u8")],
+                    { [enc("ja.m3u8")]: pl(enc("j1.ts")), [enc("en.m3u8")]: pl(enc("e1.ts")) },
+                    [r(enc("j1.ts"), 3), r(enc("e1.ts"), 4)]),
+                identical: mod.pageAudioChoice(
+                    [{ url: c + "a1", name: "A" }, { url: c + "a1", name: "B" }], [c + "a1"],
+                    { [c + "a1"]: pl(c + "s1") }, [r(c + "s1", 3)]),
+                byteRange: mod.pageAudioChoice([a1, a2], [c + "a1", c + "a2"],
+                    { [c + "a1"]: br(0), [c + "a2"]: br(100) }, [r(c + "all.mp4", 3)]),
+                sameTime: mod.pageAudioChoice([a1, a2], [c + "a1", c + "a2"],
+                    { [c + "a1"]: pl(c + "s1"), [c + "a2"]: pl(c + "s2") },
+                    [r(c + "s1", 3), r(c + "s2", 3)]),
+            };
+        }""",
+        f"chrome-extension://{ext_id}",
+    )
+    p = "https://proxy.example/m3u8-proxy?u="
+    c = "https://cdn.example/"
+    assert result == {
+        "proxySwitch": p + "a-en",
+        "proxyBackEnListedFirst": p + "a-ja",
+        "proxyCacheBuster": p + "a-ja",
+        "proxyOnlyBusted": None,
+        "proxyOneFetched": p + "a-ja",
+        "live": c + "a2",
+        "frag": c + "a2#y",
+        "encoded": p + "https%3A%2F%2Fo.example%2Fen.m3u8",
+        "identical": None,
+        "byteRange": None,
+        "sameTime": None,
+    }
 
 
 def test_candidate_selection_and_req_trim_survive_polling_and_same_path_queries(
@@ -1027,6 +1315,200 @@ def test_edge_cases_episodes_bom_subs_select_server_poster_compact_button_and_pr
     # 260x390 portraits in <nav>, <aside> and overlapping <video>
     assert stream.poster is not None and stream.poster.source == "img"
     assert (stream.poster.width, stream.poster.height) == (200, 300)
+
+
+def test_episode_title_is_the_card_title_line_not_the_description(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """Episode cards with number, title and description blocks: the title is the title line."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+    page = ctx.new_page()
+    page.goto(f"{fixture_site.site_origin}/watch/card-titles?ep=17")
+    btn = page.locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    stream = listener.listener.last_stream
+    assert stream is not None
+    assert [(e.number, e.title) for e in stream.episodes] == [
+        (17, "The Black Dragon Descends -Pen Draig-"),
+        (18, "The Will of the People Shines Bright -Resistance-"),
+    ]
+
+
+def test_episode_urls_keep_the_page_choices_the_links_lack(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+) -> None:
+    """BF7.4: an episode switch loads the link plus the page's audio=dub (dub stays dub)."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+
+    page = ctx.new_page()
+    origin = fixture_site.site_origin
+    # A visit to ep 1 without the audio choice still counts as opened
+    page.goto(f"{origin}/watch/carry-params?ep=1&server=2")
+    page.wait_for_load_state("domcontentloaded")
+    page.goto(f"{origin}/watch/carry-params?ep=11&audio=dub&server=1")
+    btn = page.locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+
+    stream = listener.listener.last_stream
+    assert stream is not None
+    # audio=dub carried over; ep never; the link's own server=2 wins over the page's server=1
+    assert [(e.number, e.url, e.current, e.opened) for e in stream.episodes] == [
+        (1, f"{origin}/watch/carry-params?ep=1&server=2&audio=dub", False, True),
+        (11, f"{origin}/watch/carry-params?ep=11&server=2&audio=dub", True, True),
+        (12, f"{origin}/watch/carry-params?ep=12&server=2&audio=dub", False, False),
+    ]
+
+    # The app loads episode 12 from that list: the tab opens the dub version
+    ep12 = stream.episodes[2]
+    listener.listener.last_stream = None
+    ok = listener.call(
+        listener.listener.send_command(
+            {
+                "type": "load_episode",
+                "id": "sw-carry-1",
+                "tab_id": stream.tab_id,
+                "url": ep12.url,
+                "episode_number": 12,
+                "show_tab": True,
+                "refresh": False,
+            }
+        )
+    )
+    assert ok is True
+    _until(lambda: listener.listener.last_stream is not None, seconds=15.0)
+    loaded = listener.listener.last_stream
+    assert loaded is not None
+    assert loaded.page_url == f"{origin}/watch/carry-params?ep=12&server=2&audio=dub"
+
+
+_CW = "/watch/carry"
+
+
+@pytest.mark.parametrize(
+    ("case", "page_query", "expected", "current"),
+    [
+        # The link's own audio=sub wins over the page's audio=dub
+        (
+            "link-sets-audio",
+            "?ep=1&audio=dub",
+            [f"{_CW}/link-sets-audio?ep=1&audio=sub", f"{_CW}/link-sets-audio?ep=2&audio=sub"],
+            None,
+        ),
+        # Query-only, root-relative and absolute links all get the choice; the exact match
+        # still marks the current episode
+        (
+            "relative-absolute",
+            "?ep=1&audio=dub",
+            [
+                f"{_CW}/relative-absolute?ep=1&audio=dub",
+                f"{_CW}/relative-absolute?ep=2&audio=dub",
+                f"{_CW}/x?ep=3&audio=dub",
+            ],
+            0,
+        ),
+        # Same origin, another path: carried (only same-origin links are episodes at all)
+        (
+            "other-path",
+            "?ep=1&audio=dub",
+            ["/watch/other-show?ep=1&audio=dub", "/watch/other-show?ep=2&audio=dub"],
+            None,
+        ),
+        # Links to another origin are never episodes, so nothing of the page leaves the site
+        (
+            "other-host",
+            "?ep=3&audio=dub&k=s3cret",
+            [
+                f"{_CW}/other-host?ep=3&audio=dub&k=s3cret",
+                f"{_CW}/other-host?ep=4&audio=dub&k=s3cret",
+            ],
+            0,
+        ),
+        # The link's encoded query is kept byte for byte; a page value it sets is not carried;
+        # carried values are re-encoded form-style
+        (
+            "encoded",
+            "?ep=1&q=a%20b&x=%2B&name=other",
+            [
+                f"{_CW}/encoded?ep=1&name=caf%C3%A9+x%20y&q=a+b&x=%2B",
+                f"{_CW}/encoded?ep=2&name=caf%C3%A9+x%20y&q=a+b&x=%2B",
+            ],
+            None,
+        ),
+        # Repeated page keys are carried in order; the page fragment is ignored; link fragments
+        # are dropped
+        (
+            "fragment",
+            "?ep=1&a=1&a=2#top",
+            [f"{_CW}/fragment?ep=1&a=1&a=2", f"{_CW}/fragment?ep=2&a=1&a=2"],
+            0,
+        ),
+        (
+            "episode-param",
+            "?episode=1&audio=dub",
+            [
+                f"{_CW}/episode-param?episode=1&audio=dub",
+                f"{_CW}/episode-param?episode=2&audio=dub",
+            ],
+            0,
+        ),
+        # Path episodes: the page's episode parameter in any case is never carried
+        (
+            "path",
+            "?EP=5&Episode=5&audio=dub",
+            ["/watch/show/1?audio=dub", "/watch/show/2?audio=dub"],
+            None,
+        ),
+        # A page with no query leaves the links unchanged
+        ("path", "", ["/watch/show/1", "/watch/show/2"], None),
+        # A time parameter is carried like any other (judged harmless, see the BF7.4 handoff)
+        (
+            "episode-param",
+            "?episode=1&t=90",
+            [f"{_CW}/episode-param?episode=1&t=90", f"{_CW}/episode-param?episode=2&t=90"],
+            0,
+        ),
+    ],
+)
+def test_episode_url_carry_boundaries(
+    panel: Page,
+    listener: Listener,
+    browser_context: tuple[BrowserContext, str],
+    fixture_site: FixtureSite,
+    case: str,
+    page_query: str,
+    expected: list[str],
+    current: int | None,
+) -> None:
+    """BF7.4 boundaries of carrying the page's query parameters onto episode links."""
+    ctx, _ext_id = browser_context
+    _connect(panel, listener)
+    origin = fixture_site.site_origin
+
+    page = ctx.new_page()
+    page.goto(f"{origin}{_CW}/{case}{page_query}")
+    btn = page.locator("cp-send-btn")
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    _until(lambda: listener.listener.last_stream is not None)
+    stream = listener.listener.last_stream
+    assert stream is not None
+    assert [e.url for e in stream.episodes] == [origin + u for u in expected]
+    assert [i for i, e in enumerate(stream.episodes) if e.current] == (
+        [] if current is None else [current]
+    )
+    page.close()
 
 
 def test_clear_aes128_and_buttons_only_accepted_while_dash_and_unfetched_child_drm_refused(

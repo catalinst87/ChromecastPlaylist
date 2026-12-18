@@ -716,6 +716,9 @@
       /^(?:s\d{1,2}\s*[·.\-\s]*)?(ep(?:isode)?\.?\s*|e(?=\d))?(\d{1,4})(?:\s*[:.\-·\u2013\u2014]\s*(.+)|\s+([A-Za-z\u00C0-\u024F].+))?$/i;
     const epHrefRe = /(?:\/|^)(?:ep(?:isode)?[-_=/]?(\d{1,4})|watch\/[^/?#]+\/(\d{1,4}))(?:[/?#]|$)|[?&](?:ep|episode)=(\d{1,4})\b/i;
     const skipTextRe = /^(?:skip\b|next\b|prev(?:ious)?\b|home\b|menu\b|login\b|sign\s*in\b|watch\s+now\b)/i;
+    // BF7.4: the page's own choices (for example audio=dub) that an episode link lacks are
+    // carried over, so a switch opens the same version; never the episode parameter itself.
+    const pageParams = [...new URL(location.href).searchParams].filter(([k]) => !/^(?:ep|episode)$/i.test(k));
 
     const candidates = [];
     for (const a of links) {
@@ -742,9 +745,24 @@
 
       const hasEpPrefix = Boolean(tm && tm[1]);
       const num = tm ? toIntInRange(tm[2], 0, 9999) : toIntInRange(hm[1] || hm[2] || hm[3], 0, 9999);
-      const epTitle = tm && (tm[3] || tm[4]) ? cleanText(tm[3] || tm[4], 200) : null;
+      let epTitle = tm && (tm[3] || tm[4]) ? cleanText(tm[3] || tm[4], 200) : null;
+      // Cards often hold number, title and a description as separate lines; textContent glues
+      // them together, so take the title from the rendered lines when the number has its own.
+      const lines = (a.innerText || "").split("\n").map((l) => cleanText(l, 200)).filter(Boolean);
+      if (lines.length > 1) {
+        const i = lines.findIndex((l) => epTextRe.test(l));
+        const lm = i >= 0 ? epTextRe.exec(lines[i]) : null;
+        if (lm) epTitle = lm[3] || lm[4] ? cleanText(lm[3] || lm[4], 200) : lines[i + 1] || null;
+      }
       // Avoid bare year-prefixed headlines ("2026 News") when there is no ep prefix or episode href
       if (!hasEpPrefix && !hm && epTitle && num !== null && num >= 1900 && num <= 2099) continue;
+      const linkUrl = new URL(href);
+      const carried = pageParams.filter(([k]) => !linkUrl.searchParams.has(k));
+      if (carried.length) {
+        // Append only, so the link's own query keeps its exact encoding.
+        linkUrl.search = (linkUrl.search ? linkUrl.search + "&" : "?") + new URLSearchParams(carried);
+        href = linkUrl.href;
+      }
       const label = num !== null ? String(num) : rawText.slice(0, 40);
       const container =
         a.closest("ul, ol, [role=list], [role=listbox]") ||

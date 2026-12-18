@@ -128,11 +128,11 @@ class VideoLimit:
     """What the device decodes for one video codec.
 
     ``tiers`` are alternatives ("1080p30 or 720p60"). An empty ``profiles`` or ``containers`` set
-    means "no restriction beyond the profile's own". ``max_level`` is in ffprobe units; with
-    ``enforce_level`` False it is only the encode target and display value: a stream whose declared
-    level is higher is still accepted when its resolution and fps fit a tier (hardware: Gen1 played
-    a 640x360 H.264 stream declaring level 5.1). ``allow_interlaced`` is False everywhere: Gen1
-    showed combing on interlaced H.264 (deinterlace first).
+    means "no restriction beyond the profile's own". ``max_level`` is in ffprobe units and is also
+    the encode target. A declared level above it is not judged for pictures at most
+    ``level_free_height`` lines high (hardware, Gen1: a 640x360 H.264 stream declaring level 5.1
+    plays, but 1080p High at level 5.0 stalls even relabelled to 4.1). ``allow_interlaced`` is False
+    everywhere: Gen1 showed combing on interlaced H.264 (deinterlace first).
     """
 
     codec: str
@@ -140,7 +140,7 @@ class VideoLimit:
     evidence: Evidence
     profiles: frozenset[str] = frozenset()
     max_level: int | None = None
-    enforce_level: bool = True
+    level_free_height: int = 0
     max_bit_depth: int = 8
     allow_interlaced: bool = False
     containers: frozenset[str] = frozenset()
@@ -171,9 +171,14 @@ class VideoLimit:
             return True
         return profile is not None and profile.strip().lower() in self.profiles
 
-    def level_ok(self, level: int | None) -> bool:
-        """Unknown levels (``None``, zero, negative) cannot be judged and pass: size decides."""
-        if self.max_level is None or not self.enforce_level or level is None or level <= 0:
+    def level_ok(self, level: int | None, height: int | None = None) -> bool:
+        """Unknown levels (``None``, zero, negative) cannot be judged and pass: size decides.
+
+        A known ``height`` of at most ``level_free_height`` lines passes whatever its level.
+        """
+        if self.max_level is None or level is None or level <= 0:
+            return True
+        if height is not None and 0 < height <= self.level_free_height:
             return True
         return level <= self.max_level
 
@@ -318,7 +323,8 @@ _CONTAINER_VERIFY = "Matroska and MPEG-TS direct play (Gen1 plays Matroska, reje
 
 _H264_GEN1_NOTE = (
     "hardware (Gen1): High, 8-bit, progressive plays up to 1080p30; 1080p60 L4.2 stutters; "
-    "10-bit is garbled; interlaced shows combing; a level 5.1 flag on 640x360 plays"
+    "10-bit is garbled; interlaced shows combing; a level 5.1 flag on 640x360 plays; "
+    "1080p High at level 5.0 stalls (also relabelled to 4.1), re-encoded to level 4.1 it plays"
 )
 
 
@@ -334,7 +340,7 @@ def _gen1_2() -> CapabilityProfile:
                 _HW,
                 profiles=H264_PROFILES,
                 max_level=H264_L4_1,
-                enforce_level=False,
+                level_free_height=720,
                 note=_H264_GEN1_NOTE,
             ),
             VideoLimit(
@@ -350,7 +356,8 @@ def _gen1_2() -> CapabilityProfile:
         verify=(
             "Gen2 behaves like Gen1 (only a Gen1 was tested)",
             "H.264 Baseline and Main profiles (inferred from High, which was tested)",
-            "H.264 declared level above 4.1 at 1080p (only a 640x360 clip at 5.1 was tested)",
+            "H.264 declared level above 4.1 between 361 and 720 lines (360 plays at 5.1, 1080 "
+            "stalls at 5.0)",
             "720p60 H.264 and VP8/WebM (documented, not tested)",
             "E-AC-3, Opus, Vorbis, FLAC audio; plain MP3, OGG, WAV files (documented, not tested)",
             "multichannel AAC (only stereo was tested)",
@@ -648,7 +655,7 @@ def _intersect_video(a: VideoLimit, b: VideoLimit) -> VideoLimit | None:
         evidence=weaker(a.evidence, b.evidence),
         profiles=profiles,
         max_level=min(levels) if levels else None,
-        enforce_level=a.enforce_level or b.enforce_level,
+        level_free_height=min(a.level_free_height, b.level_free_height),
         max_bit_depth=min(a.max_bit_depth, b.max_bit_depth),
         allow_interlaced=a.allow_interlaced and b.allow_interlaced,
         containers=containers,

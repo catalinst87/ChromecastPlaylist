@@ -1517,6 +1517,23 @@ def test_parse_stream_message_accepts_full_payload_and_masks_secrets() -> None:
     shown = repr(stream)
     for secret in ("secret-page", "secret-sig", "super-secret-cookie", "secret-v", "secret-sub"):
         assert secret not in shown
+    # BF7.5: no page choice sent means none recorded (older extension builds).
+    assert not stream.audio_renditions[0].active and not stream.subtitles[0].active
+
+
+def test_parse_stream_message_reads_the_page_choice() -> None:
+    """BF7.5: ``active`` marks the audio rendition and subtitle the page's player uses."""
+    from chromecastplaylist.core.webstream import parse_stream_message
+
+    payload = _stream_payload()
+    audio = payload["audio_renditions"]
+    subs = payload["subtitles"]
+    assert isinstance(audio, list) and isinstance(subs, list)
+    audio.append({"group_id": "audio", "name": "Japanese", "language": "ja", "active": True})
+    subs.append({"url": "https://subs.example/fr.vtt", "label": "French", "active": True})
+    _id, stream = parse_stream_message(payload)
+    assert [r.active for r in stream.audio_renditions] == [False, True]
+    assert [s.active for s in stream.subtitles] == [False, True]
 
 
 @pytest.mark.parametrize(
@@ -1574,6 +1591,21 @@ def test_poster_dimension_and_size_limits_drop_only_poster() -> None:
         {"metadata": {"title": "Bad\nTitle"}},
         {"metadata": {"title": "Show", "season": 0}},
         {"metadata": {"title": "Show", "duration_s": float("nan")}},
+        # BF7.5: the page's choice is a bool, and at most one per list.
+        {"audio_renditions": [{"group_id": "a", "name": "En", "active": "yes"}]},
+        {
+            "audio_renditions": [
+                {"group_id": "a", "name": "En", "active": True},
+                {"group_id": "a", "name": "Ja", "active": True},
+            ]
+        },
+        {"subtitles": [{"url": "https://s.example/a.vtt", "label": "En", "active": 1}]},
+        {
+            "subtitles": [
+                {"url": "https://s.example/a.vtt", "label": "En", "active": True},
+                {"url": "https://s.example/b.vtt", "label": "Fr", "active": True},
+            ]
+        },
     ],
 )
 def test_stream_schema_rejects_malformed_fields(overrides: dict[str, Any]) -> None:
@@ -1581,6 +1613,42 @@ def test_stream_schema_rejects_malformed_fields(overrides: dict[str, Any]) -> No
 
     with pytest.raises(WebStreamMessageInvalidError):
         parse_stream_message(_stream_payload(**overrides))
+
+
+async def test_two_page_choices_close_the_socket_and_log_no_url(
+    listener: ExtensionListener, http: aiohttp.ClientSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """BF7.5: two ``active`` subtitles (or a non-bool ``active``) are a schema error at the trust
+    boundary: error frame, close 4000, nothing recorded, and no captured URL in any log line.
+    ``active: null`` counts as missing (unknown), like the other optional flags."""
+    from chromecastplaylist.core.webstream import parse_stream_message
+
+    _id, stream = parse_stream_message(
+        _stream_payload(
+            subtitles=[
+                {"url": "https://s.example/a.vtt?sig=secret-sub", "label": "En", "active": None}
+            ],
+            audio_renditions=[{"group_id": "a", "name": "En", "active": None}],
+        )
+    )
+    assert not stream.subtitles[0].active and not stream.audio_renditions[0].active
+    for bad in (
+        [
+            {"url": "https://s.example/a.vtt?sig=secret-sub", "label": "En", "active": True},
+            {"url": "https://s.example/b.vtt?sig=secret-sub", "label": "Fr", "active": True},
+        ],
+        [{"url": "https://s.example/a.vtt?sig=secret-sub", "label": "En", "active": 0}],
+    ):
+        caplog.clear()
+        caplog.set_level(logging.DEBUG)
+        ws, _token = await pair(http, listener)
+        await send(ws, "stream", **_stream_payload(subtitles=bad))
+        await error_then_close(ws, "webstream_message_invalid")
+        assert listener.last_stream is None
+        logged = "\n".join(r.getMessage() for r in caplog.records)
+        for secret in ("secret-page", "secret-sig", "secret-sub", "s.example", "cdn.example"):
+            assert secret not in logged
+        await listener.disconnect()
 
 
 async def test_listener_accepts_stream_and_never_logs_secrets(

@@ -40,6 +40,7 @@ from chromecastplaylist.core.relay import (
     RelayConfig,
     RelayHostRewrite,
     TokenBucketPacer,
+    _parse_avc_profile_level,
     build_picked_master,
     classify_upstream_error,
     classify_upstream_status,
@@ -277,6 +278,109 @@ def test_pick_variant_hevc_only_on_gen1_picks_1080p_over_4k() -> None:
     assert pick_variant((), devices.GEN1_2) is None
 
 
+def test_pick_variant_gen1_skips_1080p_above_level_41_for_a_fitting_variant() -> None:
+    # BF7.3 [HW]: 1080p High at level 5.0 stalls on Gen1; Main 4.0 1080p plays.
+    def variant(name: str, height: int, codecs: str, bandwidth: int) -> StreamVariant:
+        return StreamVariant(
+            url=f"https://cdn.example/{name}.m3u8",
+            width=height * 16 // 9,
+            height=height,
+            frame_rate=23.976,
+            bandwidth=bandwidth,
+            codecs=f"{codecs},mp4a.40.2",
+        )
+
+    high50 = variant("1080-high50", 1080, "avc1.640032", 1_500_000)
+    main40 = variant("1080-main40", 1080, "avc1.4d0028", 1_200_000)
+    hd = variant("720-high50", 720, "avc1.640032", 900_000)
+    assert pick_variant((high50, main40, hd), devices.GEN1_2) == main40
+    # at 720 lines the level is not judged (the 640x360 at 5.1 fact): 720p beats 1080p High 5.0
+    assert pick_variant((high50, hd), devices.GEN1_2) == hd
+    # only High 5.0 1080p: still picked (the plan then transcodes the video)
+    assert pick_variant((high50,), devices.GEN1_2) == high50
+    # devices that take level 5.0 keep the higher-bandwidth 1080p variant
+    assert pick_variant((high50, main40), devices.GOOGLE_TV_4K) == high50
+    # unparseable or legacy tags cannot be judged and do not demote a variant
+    legacy = variant("1080-legacy", 1080, "avc1.100.50", 2_000_000)
+    assert pick_variant((legacy, hd), devices.GEN1_2) == legacy
+
+
+def test_pick_variant_level_check_through_a_parsed_master_and_odd_codecs() -> None:
+    # BF7.3: the CODECS level check works on a real master text; odd tags never break the pick.
+    master = (
+        "#EXTM3U\n"
+        '#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1920x1080,FRAME-RATE=23.976,CODECS="mp4a.40.2,AVC1.640032"\n'
+        "hi50.m3u8\n"
+        '#EXT-X-STREAM-INF:BANDWIDTH=1400000,RESOLUTION=1920x1080,FRAME-RATE=23.976,CODECS="avc3.4D0028,mp4a.40.2"\n'
+        "main40.m3u8\n"
+        '#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720,FRAME-RATE=23.976,CODECS="avc1.64001f,mp4a.40.2"\n'
+        "hd.m3u8\n"
+    )
+    variants, _ = parse_hls_master(master, "https://cdn.example/m/master.m3u8")
+    by_name = {v.url.rsplit("/", 1)[-1]: v for v in variants}
+    hi50, main40, hd = by_name["hi50.m3u8"], by_name["main40.m3u8"], by_name["hd.m3u8"]
+    # audio listed first and upper-case hex still parse; avc3 Main 4.0 1080p wins on Gen1
+    assert pick_variant(variants, devices.GEN1_2) == main40
+    assert pick_variant((hi50, hd), devices.GEN1_2) == hd
+    # Gen3/Ultra cap H.264 at 4.2: same choice as the engine (High 5.0 would transcode there too)
+    assert pick_variant((hi50, main40), devices.GEN3) == main40
+    # Google TV takes level 5.0: the higher-bandwidth 1080p stays
+    assert pick_variant((hi50, main40), devices.GOOGLE_TV_HD) == hi50
+    # audio-only devices: lowest bandwidth, untouched by the level check
+    assert pick_variant(variants, devices.AUDIO_ONLY) == hd
+    # a group with Gen1 judges like Gen1
+    assert pick_variant(variants, devices.group_profile([devices.GEN1_2, devices.GEN3])) == main40
+
+    def v(name: str, codecs: str | None, height: int = 1080) -> StreamVariant:
+        return StreamVariant(
+            url=f"https://cdn.example/{name}.m3u8",
+            width=height * 16 // 9,
+            height=height,
+            frame_rate=23.976,
+            bandwidth=height * 1000,
+            codecs=codecs,
+        )
+
+    def pick(*vs: StreamVariant) -> str:
+        chosen = pick_variant(vs, devices.GEN1_2)
+        assert chosen is not None
+        return chosen.url.rsplit("/", 1)[-1].removesuffix(".m3u8")
+
+    hd = v("hd", "avc1.64001f", 720)
+    # High 10 at 1080p 4.0 is still rejected (bit depth), 720p wins
+    assert pick(v("hi10", "avc1.6e0028"), hd) == "hd"
+    # Extended profile is not a Cast profile: no direct fit
+    assert pick(v("ext", "avc1.580028"), hd) == "hd"
+    # no CODECS or a malformed tag cannot be judged: the 1080p keeps tier 1 (probe decides)
+    for odd in (None, "", "avc1.6400", "avc1.640032x", "avc1.64003g"):
+        assert pick(v("odd", odd), hd) == "odd", odd
+    # level 4.1 High at 1080p still fits Gen1 directly
+    assert pick(v("hi41", "avc1.640029"), hd) == "hi41"
+    # 720p at level 5.1 is not judged on Gen1 (the 640x360 at 5.1 fact extended to 720 lines)
+    assert pick(v("hd51", "avc1.640033", 720), v("sd", "avc1.64001e", 480)) == "hd51"
+
+
+@pytest.mark.parametrize(
+    ("codecs", "expected"),
+    [
+        ("avc1.640032,mp4a.40.2", ("high", 50)),
+        ("mp4a.40.2, avc1.4D0028", ("main", 40)),
+        ("avc1.42e01e", ("constrained baseline", 30)),
+        ("avc1.42001e", ("baseline", 30)),
+        ("avc3.6e0029", ("high 10", 41)),
+        ("avc1.990029", (None, 41)),
+        ("avc1.66.30", (None, None)),
+        ("avc1.64zz28", (None, None)),
+        ("hvc1.1.6.L120", (None, None)),
+        (None, (None, None)),
+    ],
+)
+def test_parse_avc_profile_level(
+    codecs: str | None, expected: tuple[str | None, int | None]
+) -> None:
+    assert _parse_avc_profile_level(codecs) == expected
+
+
 def test_pick_audio_rendition_language_default_and_name() -> None:
     v = StreamVariant(url="https://cdn.example/v.m3u8", audio_group="aud")
     en = AudioRendition(group_id="aud", name="English", language="en", default=True)
@@ -288,6 +392,93 @@ def test_pick_audio_rendition_language_default_and_name() -> None:
     assert pick_audio_rendition(v, (en, ja, other), preferred_languages=("ja",)) == ja
     assert pick_audio_rendition(v, (en, ja, other), preferred_languages=("eng",)) == en
     assert pick_audio_rendition(v, (en, ja, other), audio_name="japanese") == ja
+
+
+def test_pick_audio_rendition_prefers_the_page_choice() -> None:
+    """BF7.5: the rendition the page plays beats DEFAULT, preferred languages and audio_name."""
+    v = StreamVariant(url="https://cdn.example/v.m3u8", audio_group="stereo")
+    ja = AudioRendition(
+        group_id="stereo", name="Japanese", language="jpn", default=True, url="https://c/ja"
+    )
+    en = AudioRendition(group_id="stereo", name="English", language="eng", url="https://c/en")
+    en_page = AudioRendition(
+        group_id="stereo", name="English", language="eng", url="https://c/en", active=True
+    )
+    # Old behaviour (the reported bug): DEFAULT=YES Japanese wins without a page choice.
+    assert pick_audio_rendition(v, (ja, en)) == ja
+    assert pick_audio_rendition(v, (ja, en_page)) == en_page
+    assert (
+        pick_audio_rendition(v, (ja, en_page), preferred_languages=("ja",), audio_name="Japanese")
+        == en_page
+    )
+    # The page's rendition is in a group the picked variant does not use: same name, then language.
+    lo = StreamVariant(url="https://cdn.example/lo.m3u8", audio_group="lo")
+    lo_ja = AudioRendition(group_id="lo", name="Japanese", language="ja", default=True)
+    lo_en = AudioRendition(group_id="lo", name="English (US)", language="en-US")
+    lo_en_named = AudioRendition(group_id="lo", name="english", language=None)
+    assert pick_audio_rendition(lo, (ja, en_page, lo_ja, lo_en)) == lo_en
+    assert pick_audio_rendition(lo, (ja, en_page, lo_ja, lo_en, lo_en_named)) == lo_en_named
+    # No match for the page's choice in the variant's group: today's rules apply.
+    fr_page = AudioRendition(group_id="stereo", name="French", language="fr", active=True)
+    assert pick_audio_rendition(lo, (fr_page, lo_ja, lo_en)) == lo_ja
+
+
+def test_pick_audio_rendition_page_choice_edges() -> None:
+    """BF7.5: an untagged page rendition in another group matches by name only; with no match the
+    page's audio label and preferred languages still apply; no variant group means no audio."""
+    lo = StreamVariant(url="https://cdn.example/lo.m3u8", audio_group="lo")
+    page = AudioRendition(group_id="hi", name="Dub", language=None, url="https://c/hi", active=True)
+    lo_ja = AudioRendition(group_id="lo", name="Japanese", language="ja", default=True)
+    lo_en = AudioRendition(group_id="lo", name="English", language="en")
+    lo_dub = AudioRendition(group_id="lo", name="DUB ", language="en")
+    # Untagged language: no language fallback, so the old rules (DEFAULT) pick.
+    assert pick_audio_rendition(lo, (page, lo_ja, lo_en)) == lo_ja
+    # Name match is case- and space-insensitive.
+    assert pick_audio_rendition(lo, (page, lo_ja, lo_en, lo_dub)) == lo_dub
+    # No match: audio_name, then preferred languages, as before.
+    assert pick_audio_rendition(lo, (page, lo_ja, lo_en), audio_name="english") == lo_en
+    assert pick_audio_rendition(lo, (page, lo_ja, lo_en), preferred_languages=("en",)) == lo_en
+    # A variant without an audio group (muxed audio) ignores the page choice.
+    muxed = StreamVariant(url="https://cdn.example/m.m3u8")
+    assert pick_audio_rendition(muxed, (page, lo_ja)) is None
+
+
+async def test_register_uses_the_page_audio_rendition(caplog: pytest.LogCaptureFixture) -> None:
+    """BF7.5: the picked master names the page's rendition, and the log says it was the page's."""
+    v = StreamVariant(
+        url="http://127.0.0.1:9999/v.m3u8",
+        audio_group="stereo",
+        width=1280,
+        height=720,
+        codecs="avc1.4D401F,mp4a.40.2",
+    )
+    ja = AudioRendition(
+        group_id="stereo",
+        name="Japanese",
+        language="jpn",
+        default=True,
+        url="http://127.0.0.1:9999/ja.m3u8",
+    )
+    en = AudioRendition(
+        group_id="stereo",
+        name="English",
+        language="eng",
+        url="http://127.0.0.1:9999/en.m3u8",
+        active=True,
+    )
+    relay = LoopbackRelay(RelayConfig(allow_private_upstreams=True))
+    await relay.start()
+    try:
+        with caplog.at_level(logging.INFO, logger="chromecastplaylist.core.relay"):
+            session = relay.register(
+                _make_stream(variants=(v,), audio_renditions=(ja, en)), profile=devices.GEN1_2
+            )
+        assert session.picked_audio == en
+        assert 'NAME="English"' in session._state.master_body
+        assert 'NAME="Japanese"' not in session._state.master_body
+        assert "audio=eng (page choice)" in caplog.text
+    finally:
+        await relay.stop()
 
 
 def test_build_picked_master_sanitizes_attributes_and_drops_extras() -> None:

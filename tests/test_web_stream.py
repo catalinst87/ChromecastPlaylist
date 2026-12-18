@@ -1273,6 +1273,134 @@ def test_multiple_seeks_subtitle_delay_ass_cp1252_broken_and_choices_privacy(
 
 
 @requires_ffmpeg
+def test_page_shown_subtitle_is_turned_on_unless_the_user_said_off(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """BF7.5.2: the track the page shows beats the preferred language; unknown keeps today's
+    rules; a remembered "off" for the page and the global switch still win."""
+    rig = Rig(tmp_path)
+    ext = rig.connect_extension()
+    rig.service.dispatch(UpdateSettings(subtitle_languages=("ro",)))
+    base = upstream.base
+
+    def subs(active: int | None) -> list[dict[str, Any]]:
+        return [
+            {
+                "url": f"{base}/subs/en.vtt?sig={SECRET_TOKEN}",
+                "label": "English",
+                "language": "en",
+                "format": "vtt",
+                "active": active == 0,
+            },
+            {
+                "url": f"{base}/subs/fr.srt?sig={SECRET_TOKEN}",
+                "label": "Subtitles",  # opaque URL, no language: what the reported page sent
+                "format": "srt",
+                "active": active == 1,
+            },
+        ]
+
+    def play(ep: int, active: int | None) -> Any:
+        before = len(rig.adapter.loads)
+        page = f"https://streamsite.example{SECRET_PAGE_PATH}?ep={ep}"
+        ext.send_stream(
+            _stream_payload(upstream, page_url=page, episode=ep, subtitles=subs(active))
+        )
+        _wait_until(lambda: len(rig.adapter.loads) > before)
+        _wait_until(lambda: rig.service.snapshot().state is PlayerState.PLAYING)
+        return rig.adapter.loads[-1]
+
+    try:
+        # The page shows the untagged track: it is on (old code: no rule matched, off).
+        load = play(7, 1)
+        assert load.active_track_ids == (load.tracks[1].track_id,)
+        assert rig.service.snapshot().tracks.subtitle_id == "x:1"
+        # Page choice unknown: today's rules ("ro" matches nothing, no default flag: off).
+        rig.service.dispatch(Stop())
+        assert play(8, None).active_track_ids == ()
+        # The user turns subtitles off for episode 7; playing it again keeps them off.
+        rig.service.dispatch(Stop())
+        play(7, 0)
+        rig.service.dispatch(SelectSubtitle(None))
+        rig.service.dispatch(Stop())
+        rig.service.flush()
+        assert play(7, 0).active_track_ids == ()
+        # Global subtitles off wins over the page.
+        rig.service.dispatch(Stop())
+        rig.service.dispatch(UpdateSettings(subtitles_enabled=False))
+        assert play(9, 0).active_track_ids == ()
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
+def test_page_subtitle_beats_a_language_match_but_not_a_remembered_track(
+    tmp_path: Path, upstream: FakeUpstream
+) -> None:
+    """BF7.5.2: the page's track beats a preferred-language match; a track the user picked for
+    the page wins over the page; a seek keeps it; another episode uses its own page choice."""
+    rig = Rig(tmp_path)
+    ext = rig.connect_extension()
+    rig.service.dispatch(UpdateSettings(subtitle_languages=("ro",)))
+    base = upstream.base
+
+    def subs(active: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "url": f"{base}/subs/en.vtt?sig={SECRET_TOKEN}",
+                "label": "English",
+                "language": "en",
+                "format": "vtt",
+                "active": active == 0,
+            },
+            {
+                "url": f"{base}/subs/fr.srt?sig={SECRET_TOKEN}",
+                "label": "Romanian",
+                "language": "ro",
+                "format": "srt",
+                "active": active == 1,
+            },
+        ]
+
+    def play(ep: int, active: int) -> Any:
+        before = len(rig.adapter.loads)
+        page = f"https://streamsite.example{SECRET_PAGE_PATH}?ep={ep}"
+        ext.send_stream(
+            _stream_payload(upstream, page_url=page, episode=ep, subtitles=subs(active))
+        )
+        _wait_until(lambda: len(rig.adapter.loads) > before)
+        _wait_until(lambda: rig.service.snapshot().state is PlayerState.PLAYING)
+        return rig.adapter.loads[-1]
+
+    try:
+        load = play(3, 0)
+        assert load.active_track_ids == (load.tracks[0].track_id,)
+        assert rig.service.snapshot().tracks.subtitle_id == "x:0"
+        # The user picks the Romanian track for this episode: remembered, beats the page.
+        rig.service.dispatch(SelectSubtitle("x:1"))
+        rig.service.dispatch(Stop())
+        rig.service.flush()
+        load = play(3, 0)
+        assert load.active_track_ids == (load.tracks[1].track_id,)
+        # A seek restarts the output and keeps the chosen track.
+        before = len(rig.adapter.loads)
+        rig.service.dispatch(Seek(4.0))
+        _wait_until(lambda: len(rig.adapter.loads) > before)
+        _wait_until(lambda: rig.service.snapshot().state is PlayerState.PLAYING)
+        seeked = rig.adapter.loads[-1]
+        assert seeked.active_track_ids == (seeked.tracks[1].track_id,)
+        assert rig.service.snapshot().tracks.subtitle_id == "x:1"
+        # Another episode (no remembered choice) follows its own page choice.
+        rig.service.dispatch(Stop())
+        load = play(4, 0)
+        assert load.active_track_ids == (load.tracks[0].track_id,)
+    finally:
+        ext.stop()
+        rig.close()
+
+
+@requires_ffmpeg
 def test_genuine_audio_only_hls_plays_normally(tmp_path: Path, upstream: FakeUpstream) -> None:
     """L7 boundary: HLS with only audio variants plays without webstream_no_video."""
     rig = Rig(tmp_path, autostart=True)
