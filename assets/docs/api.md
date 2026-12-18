@@ -264,7 +264,7 @@ The content is built from the playlist's stored items (manual order) with the M5
 
 ### 7.7 Settings (`GET` and `PATCH /api/settings`)
 
-`GET` returns `{"settings": Settings, "editable": [...], "version": "1.0.6"}`: the web view of the settings (7.1 filter), the names a web client may change, and the app version (Settings > About; M7.15, M11.28). `PATCH` takes a JSON object with some of the editable fields (values as in `update_settings`).
+`GET` returns `{"settings": Settings, "editable": [...], "version": "1.1.0"}`: the web view of the settings (7.1 filter), the names a web client may change, and the app version (Settings > About; M7.15, M11.28). `PATCH` takes a JSON object with some of the editable fields (values as in `update_settings`).
 
 The **allow-list** (`editable`): `resume_on_play`, `connect_last_device`, `on_quit`, `video_quality`, `subtitles_enabled`, `audio_languages`, `subtitle_languages`, `subtitle_style`, `web_stream_auto_next` (the Web stream card's Autoplay switch). Any other key, known or not, is refused with `403 setting_not_allowed` (`field` = the key) and nothing changes: never `ffmpeg_path` (runs a program), `web_roots` (file access), `temp_dir`, `temp_cap_gib`, `hardware_accel`, the port settings, `web_*`, `web_pin`, `theme` and `ui_style` (the desktop's). The same allow-list applies to `update_settings` frames on the WebSocket (`reply` with `setting_not_allowed`).
 
