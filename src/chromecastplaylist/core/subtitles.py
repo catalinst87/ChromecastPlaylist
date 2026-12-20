@@ -503,6 +503,7 @@ async def _run_extract(argv: list[str], source: Path, timeout_s: float) -> bytes
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=os.name == "posix",
+            creationflags=winjob.creationflags(),
         )
     except FileNotFoundError:
         raise FfmpegNotFoundError("ffmpeg was not found. Install ffmpeg.", tool="ffmpeg") from None

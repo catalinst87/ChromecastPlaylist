@@ -25,6 +25,7 @@ JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 PROCESS_TERMINATE = 0x0001
 PROCESS_SET_QUOTA = 0x0100
+CREATE_NO_WINDOW = 0x08000000  # subprocess.CREATE_NO_WINDOW, which exists on Windows only
 
 
 class JobApi(Protocol):
@@ -147,6 +148,15 @@ class Win32JobApi:
         self._check(self._k.CloseHandle(handle))
 
 
+def creationflags() -> int:
+    """``creationflags`` for every child process the app starts (BF9.1).
+
+    The Windows app has no console, so each console tool (ffmpeg, ffprobe, shutdown.exe) would
+    open a console window of its own; ``CREATE_NO_WINDOW`` stops that. 0 (the default) elsewhere.
+    """
+    return CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+
 def _load() -> JobApi | None:
     if sys.platform != "win32":
         return None
@@ -213,4 +223,4 @@ def _close(api: JobApi, handle: int) -> None:
         log.debug("closing a job object handle failed")
 
 
-__all__ = ["JobApi", "Win32JobApi", "adopt", "kill"]
+__all__ = ["CREATE_NO_WINDOW", "JobApi", "Win32JobApi", "adopt", "creationflags", "kill"]

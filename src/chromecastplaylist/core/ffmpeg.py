@@ -126,6 +126,7 @@ def run_check(argv: list[str], timeout: float) -> tuple[int, str]:
         text=True,
         errors="replace",
         start_new_session=os.name == "posix",
+        creationflags=winjob.creationflags(),
     ) as proc:
         winjob.adopt(proc.pid)
         _running.add(proc)

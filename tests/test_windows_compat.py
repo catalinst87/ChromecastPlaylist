@@ -4,8 +4,12 @@ Windows cannot be tested here, so the Windows code paths take a ``windows`` flag
 :class:`~chromecastplaylist.core.winjob.JobApi` and run on Linux. The Linux paths must not change.
 """
 
+import asyncio
 import ctypes
 import os
+import re
+import subprocess
+import sys
 import urllib.parse
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,7 +20,16 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from chromecastplaylist.core import browse, ffmpeg, paths, probe, subtitles, transcode, winjob
+from chromecastplaylist.core import (
+    browse,
+    ffmpeg,
+    paths,
+    power,
+    probe,
+    subtitles,
+    transcode,
+    winjob,
+)
 from chromecastplaylist.core.encoders import subtitles_filter
 from chromecastplaylist.core.errors import BrowsePathInvalidError
 from chromecastplaylist.core.logging import _basename
@@ -440,3 +453,133 @@ def test_probe_kill_group_posix_exited_without_leftovers_is_a_no_op(monkeypatch:
     assert calls == []
     probe._kill_group(_Dead(), leftovers=True)  # type: ignore[arg-type]
     assert len(calls) == 1  # leftovers still signal the group on POSIX, as before
+
+
+# ---- no console window on Windows (BF9.1) -------------------------------------------------------
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "chromecastplaylist"
+_SPAWN_CALL = re.compile(
+    r"\b(?:create_subprocess_exec|create_subprocess_shell|Popen|subprocess\.run|check_output"
+    r"|check_call|subprocess\.call|QProcess|os\.system|os\.popen|os\.spawn\w*|startfile"
+    r"|subprocess_exec|subprocess_shell|posix_spawnp?|getoutput|getstatusoutput)\("
+)
+
+
+def _spawn_sites() -> list[Any]:
+    """Every spawn site, each started with a fake that records its kwargs and fails to start."""
+    return [
+        lambda: ffmpeg.run_check(["ffmpeg", "-version"], 1.0),
+        lambda: asyncio.run(probe._run_ffprobe(["ffprobe", "x"], Path("x"), 1.0)),
+        lambda: asyncio.run(subtitles._run_extract(["ffmpeg", "x"], Path("x"), 1.0)),
+        lambda: asyncio.run(transcode.TranscodeJob(["ffmpeg", "x"], Path("out.mp4")).start()),
+        lambda: asyncio.run(power._run_power_command(("shutdown.exe", "/s"), timeout_s=1.0)),
+    ]
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("index", range(5))
+def test_every_spawn_site_hides_the_console_on_windows_only(
+    monkeypatch: Any, platform: str, index: int
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def record(*_args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        raise FileNotFoundError
+
+    async def record_async(*args: Any, **kwargs: Any) -> Any:
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", record)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record_async)
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", platform)
+        with pytest.raises(Exception):  # noqa: B017 - each site maps the failure its own way
+            _spawn_sites()[index]()
+    assert len(seen) == 1
+    kwargs = seen[0]
+    assert kwargs["creationflags"] == (winjob.CREATE_NO_WINDOW if platform == "win32" else 0)
+    assert "shell" not in kwargs
+    if index < 4:  # ffmpeg/ffprobe keep their own session on POSIX (power-off never had one)
+        assert kwargs["start_new_session"] is (os.name == "posix")
+
+
+def test_creationflags_value() -> None:
+    assert winjob.CREATE_NO_WINDOW == 0x08000000
+    if sys.platform == "win32":
+        assert winjob.CREATE_NO_WINDOW == subprocess.CREATE_NO_WINDOW
+    else:
+        assert winjob.creationflags() == 0  # Popen rejects any other value off Windows
+
+
+def test_no_spawn_site_outside_the_tested_ones() -> None:
+    """A new spawn site must pass ``creationflags=winjob.creationflags()`` and join the list."""
+    found: dict[str, int] = {}
+    flagged: dict[str, int] = {}
+    for path in SRC.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        calls = len(_SPAWN_CALL.findall(text))
+        if calls:
+            found[path.name] = calls
+            flagged[path.name] = text.count("creationflags=winjob.creationflags()")
+    expected = {"ffmpeg.py": 1, "probe.py": 1, "subtitles.py": 1, "transcode.py": 1, "power.py": 1}
+    assert found == expected
+    assert flagged == expected
+
+
+@pytest.mark.parametrize("index", range(5))
+def test_every_spawn_site_on_full_windows_has_no_console_and_no_posix_session(
+    monkeypatch: Any, index: int
+) -> None:
+    """Both ``os.name`` and ``sys.platform`` as on Windows: no POSIX session hooks, flag set."""
+    seen: list[dict[str, Any]] = []
+
+    def record(*_args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        raise FileNotFoundError
+
+    async def record_async(*args: Any, **kwargs: Any) -> Any:
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", record)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record_async)
+    site = _spawn_sites()[index]
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        m.setattr(os, "name", "nt")
+        with pytest.raises(Exception):  # noqa: B017 - each site maps the failure its own way
+            site()
+    assert len(seen) == 1
+    kwargs = seen[0]
+    assert kwargs["creationflags"] == winjob.CREATE_NO_WINDOW
+    assert kwargs.get("start_new_session", False) is False
+    assert kwargs.get("preexec_fn") is None
+
+
+def test_creationflags_reads_the_platform_at_call_time(monkeypatch: Any) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert winjob.creationflags() == winjob.CREATE_NO_WINDOW
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert winjob.creationflags() == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "subprocess.run(['x'])",
+        "subprocess.Popen(['x'])",
+        "subprocess.check_output(['x'])",
+        "await asyncio.create_subprocess_exec('x')",
+        "await asyncio.create_subprocess_shell('x')",
+        "await loop.subprocess_exec(f, 'x')",
+        "await loop.subprocess_shell(f, 'x')",
+        "os.posix_spawn('x', ['x'], {})",
+        "os.posix_spawnp('x', ['x'], {})",
+        "os.spawnv(os.P_NOWAIT, 'x', ['x'])",
+        "os.system('x')",
+        "subprocess.getoutput('x')",
+        "QProcess(self)",
+    ],
+)
+def test_spawn_scan_pattern_catches_each_spawn_form(line: str) -> None:
+    assert len(_SPAWN_CALL.findall(line)) == 1

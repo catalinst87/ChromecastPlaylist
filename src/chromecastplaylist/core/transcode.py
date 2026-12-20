@@ -782,6 +782,7 @@ class TranscodeJob:
                 stdout=stdout,
                 stderr=subprocess.PIPE,
                 start_new_session=posix,
+                creationflags=winjob.creationflags(),
                 preexec_fn=_pdeathsig_hook(os.getpid()) if posix else None,
             )
         except BaseException as error:

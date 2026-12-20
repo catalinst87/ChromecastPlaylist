@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Final, Protocol
 
+from chromecastplaylist.core import winjob
 from chromecastplaylist.core.errors import (
     PowerError,
     PowerOffFailedError,
@@ -118,6 +119,7 @@ async def _run_power_command(
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            creationflags=winjob.creationflags(),
         )
     except PermissionError as exc:
         log.warning("power-off command permission denied (%s)", argv[0])

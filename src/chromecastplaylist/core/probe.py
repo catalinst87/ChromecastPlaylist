@@ -550,6 +550,7 @@ async def _run_ffprobe(argv: list[str], path: Path, timeout_s: float) -> bytes:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=os.name == "posix",
+            creationflags=winjob.creationflags(),
         )
     except FileNotFoundError:
         raise FfmpegNotFoundError(
