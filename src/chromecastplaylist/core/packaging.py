@@ -144,8 +144,16 @@ class FfmpegGuidance:
         return text
 
 
-def ffmpeg_guidance(packaging: Packaging) -> FfmpegGuidance:
-    """The missing-ffmpeg advice for ``packaging`` (packaging/docs/linux.md has the same text)."""
+def ffmpeg_guidance(packaging: Packaging, *, windows: bool = paths.WINDOWS) -> FfmpegGuidance:
+    """The missing-ffmpeg advice for ``packaging`` (packaging/docs/linux.md and windows.md have
+    the same text)."""
+    if windows:  # no Windows build bundles ffmpeg (BF8); PATH changes reach only new processes
+        return FfmpegGuidance(
+            "This app does not include ffmpeg. Install it (with ffprobe), then restart the app, "
+            "for example with:",
+            ("winget install Gyan.FFmpeg",),
+            can_choose_path=True,
+        )
     match packaging:
         case Packaging.FLATPAK:
             return FfmpegGuidance(
@@ -170,5 +178,4 @@ def ffmpeg_guidance(packaging: Packaging) -> FfmpegGuidance:
             )
         case _:
             intro = "Install ffmpeg with your package manager, for example:"
-    commands = DISTRO_COMMANDS + (("winget install ffmpeg",) if sys.platform == "win32" else ())
-    return FfmpegGuidance(intro, commands, can_choose_path=True)
+    return FfmpegGuidance(intro, DISTRO_COMMANDS, can_choose_path=True)

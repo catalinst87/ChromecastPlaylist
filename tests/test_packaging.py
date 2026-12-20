@@ -74,6 +74,23 @@ def test_guidance_names_the_packaging() -> None:
     assert any("codecs-extra" in command for command in flatpak.commands)
 
 
+@pytest.mark.parametrize("packaging", list(Packaging))
+def test_windows_guidance_names_winget_and_the_settings(packaging: Packaging) -> None:
+    # BF8: the Windows build bundles no ffmpeg; Linux package managers make no sense there.
+    guidance = ffmpeg_guidance(packaging, windows=True)
+    assert guidance.commands == ("winget install Gyan.FFmpeg",)
+    assert guidance.can_choose_path
+    text = guidance.text()
+    assert "does not include ffmpeg" in text and "restart" in text
+    assert text.endswith("Or set the path to ffmpeg in the settings.")
+    assert "apt" not in text and "winget install ffmpeg" not in text
+
+
+def test_linux_guidance_has_no_winget() -> None:
+    for kind in Packaging:
+        assert not any("winget" in c for c in ffmpeg_guidance(kind, windows=False).commands)
+
+
 @pytest.mark.parametrize(
     ("environ", "needle"),
     [({"APPIMAGE": "/x.AppImage"}, "AppImage"), (FLATPAK, "flatpak repair"), ({}, "apt install")],
@@ -89,6 +106,37 @@ def test_missing_ffmpeg_error_carries_the_guidance(
         find_tools(str(tmp_path / "no-such-ffmpeg"), "ffprobe")
     assert needle in str(caught.value)
     assert str(tmp_path) not in str(caught.value)
+
+
+def test_missing_ffmpeg_error_on_windows_names_winget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # BF8: the CLI prints this text; the Windows advice applies even inside an AppImage-like env.
+    from chromecastplaylist.core import ffmpeg as ffmpeg_module
+
+    monkeypatch.setenv("APPIMAGE", "/x.AppImage")
+    monkeypatch.setattr(
+        ffmpeg_module, "ffmpeg_guidance", lambda kind: ffmpeg_guidance(kind, windows=True)
+    )
+    with pytest.raises(FfmpegNotFoundError) as caught:
+        find_tools(str(tmp_path / "no-such-ffmpeg.exe"), "ffprobe")
+    text = str(caught.value)
+    assert "winget install Gyan.FFmpeg" in text and "restart the app" in text
+    assert "settings" in text and "AppImage" not in text and "apt" not in text
+    assert str(tmp_path) not in text
+
+
+def test_dialog_shows_the_windows_guidance_with_choose(qtbot: Any) -> None:
+    from chromecastplaylist.ui.ffmpeg_dialog import FfmpegDialog
+
+    windows = ffmpeg_guidance(Packaging.SYSTEM, windows=True)
+    dialog = FfmpegDialog("ffmpeg_missing", check=lambda _p: None, guidance=windows)
+    qtbot.addWidget(dialog)
+    assert dialog.install.text() == windows.intro
+    assert "does not include ffmpeg" in dialog.install.text()
+    labels = [w.text() for w in dialog.findChildren(type(dialog.install))]
+    assert "winget install Gyan.FFmpeg" in labels
+    assert not dialog.choose_button.isHidden()
 
 
 def test_dialog_shows_the_guidance_and_hides_choose_in_flatpak(qtbot: Any) -> None:

@@ -1,5 +1,7 @@
 """M9.2: Windows bundle recipe (PyInstaller spec, Inno Setup script) and the ffmpeg build check.
 
+BF8: the bundle contains no ffmpeg; the build check stays as a tool for checking an ffmpeg install.
+
 Nothing is built here (no Windows): the spec runs against a fake PyInstaller, the installer script
 is checked as text, and the ffmpeg check runs against canned output and the local ffmpeg.
 """
@@ -8,7 +10,6 @@ import os
 import re
 import runpy
 import shutil
-import subprocess
 import sys
 import types
 from pathlib import Path
@@ -222,6 +223,7 @@ def test_installer_settings_and_source_paths() -> None:
         if key in ("LicenseFile", "SetupIconFile"):
             assert (WIN / value.replace("\\", "/")).resolve().is_file(), line
     assert iss_define("BuildDir") == '"..\\..\\dist\\ChromecastPlaylist"'
+    assert "ffmpeg" not in iss_text().lower()  # BF8: the installer ships no ffmpeg
 
 
 # --- PyInstaller spec (run against a fake PyInstaller) -------------------------------------
@@ -254,7 +256,7 @@ SUBMODULES = [
 ]
 
 
-def run_spec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ffmpeg_dir: Path | None) -> _Recorder:
+def run_spec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Recorder:
     hooks = types.ModuleType("PyInstaller.utils.hooks")
     hooks.collect_data_files = lambda package: []  # type: ignore[attr-defined]
     hooks.copy_metadata = lambda package, recursive=False: []  # type: ignore[attr-defined]
@@ -266,10 +268,6 @@ def run_spec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ffmpeg_dir: Path |
     for name in ("PyInstaller", "PyInstaller.utils"):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     monkeypatch.setitem(sys.modules, "PyInstaller.utils.hooks", hooks)
-    if ffmpeg_dir is None:
-        monkeypatch.delenv("FFMPEG_DIR", raising=False)
-    else:
-        monkeypatch.setenv("FFMPEG_DIR", str(ffmpeg_dir))
     rec = _Recorder()
     namespace = {n: rec.factory(n) for n in ("Analysis", "PYZ", "EXE", "COLLECT")}
     namespace |= {"SPECPATH": str(WIN), "workpath": str(tmp_path / "work")}
@@ -277,46 +275,30 @@ def run_spec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ffmpeg_dir: Path |
     return rec
 
 
-def fake_ffmpeg(folder: Path, *, licence: bool = True) -> Path:
-    folder.mkdir(parents=True)
-    for tool in ("ffmpeg.exe", "ffprobe.exe"):
-        exe = folder / tool
-        exe.write_text("#!/bin/sh\necho 'ffmpeg version 7.1'\necho 'configuration: --enable-gpl'\n")
-        exe.chmod(0o755)
-    if licence:
-        (folder.parent / "LICENSE.txt").write_text("GPL\n")
-    return folder
-
-
-@pytest.mark.skipif(os.name != "posix", reason="the fake ffmpeg.exe is a shell script")
-def test_spec_bundles_ffmpeg_licences_and_two_programs(
+def test_spec_bundles_no_ffmpeg_and_two_programs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    ffmpeg_dir = fake_ffmpeg(tmp_path / "ffmpeg" / "bin")
-    rec = run_spec(monkeypatch, tmp_path, ffmpeg_dir)
+    monkeypatch.delenv("FFMPEG_DIR", raising=False)  # the old ffmpeg input: the spec needs none
+    rec = run_spec(monkeypatch, tmp_path)
     ((analysis_args, analysis),) = rec.calls["Analysis"]
-    assert analysis["binaries"] == [
-        (str(ffmpeg_dir / "ffmpeg.exe"), "ffmpeg"),
-        (str(ffmpeg_dir / "ffprobe.exe"), "ffmpeg"),
-    ]
+    # BF8: no ffmpeg input, no ffmpeg binaries, licences or version file, no PATH runtime hook
+    assert not analysis.get("binaries")
+    assert not analysis.get("runtime_hooks")
+    assert not (tmp_path / "work").exists()
     datas = analysis["datas"]
-    for source, _dest in datas:
+    for source, dest in datas:
         assert Path(source).is_file(), source
+        assert "ffmpeg" not in dest and "ffmpeg" not in Path(source).name.lower(), source
     by_dest = {(Path(s).name, d) for s, d in datas}
     for name in ("LICENSE", "THIRD_PARTY.md", "NOTICE.txt", "LGPL-3.0.txt", "GPL-3.0.txt"):
         assert (name, "licenses") in by_dest
-    assert ("LICENSE.txt", "licenses/ffmpeg") in by_dest
-    assert ("ffmpeg-version.txt", "licenses/ffmpeg") in by_dest
     # the browser extension sits where core/packaging.shipped_extension_dir looks (FT2.9)
     assert ("manifest.json", "chromecastplaylist/extension") in by_dest
     assert ("app-16.png", "chromecastplaylist/extension/icons") in by_dest
-    version = (tmp_path / "work" / "ffmpeg-version.txt").read_text(encoding="utf-8")
-    assert "ffmpeg version 7.1" in version and "--enable-gpl" in version
     assert "chromecastplaylist.mpris" not in analysis["hiddenimports"]
     assert "chromecastplaylist.cli" in analysis["hiddenimports"]
     assert "winrt.windows.media" in analysis["hiddenimports"]  # SMTC binding, imported by name
-    assert [Path(h).name for h in analysis["runtime_hooks"]] == ["rth_bundled_ffmpeg.py"]
-    for script in [*analysis["runtime_hooks"], *analysis_args[0]]:
+    for script in analysis_args[0]:
         assert Path(script).is_file()
     # One-folder build: both programs leave the DLLs to COLLECT (replaceable Qt libraries).
     exes = [kwargs for _, kwargs in rec.calls["EXE"]]
@@ -330,33 +312,20 @@ def test_spec_bundles_ffmpeg_licences_and_two_programs(
     assert len(rec.calls["COLLECT"]) == 1
 
 
-@pytest.mark.parametrize("case", ["no_env", "no_ffprobe", "no_licence"])
-def test_spec_refuses_an_incomplete_ffmpeg(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
+def test_spec_ignores_a_leftover_ffmpeg_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    ffmpeg_dir = fake_ffmpeg(tmp_path / "ffmpeg" / "bin", licence=case != "no_licence")
-    if case == "no_ffprobe":
-        (ffmpeg_dir / "ffprobe.exe").unlink()
-    with pytest.raises(SystemExit):
-        run_spec(monkeypatch, tmp_path, None if case == "no_env" else ffmpeg_dir)
-    assert not (tmp_path / "work" / "ffmpeg-version.txt").exists() or case == "no_licence"
+    # An FFMPEG_DIR left over from the old build instructions must not bring ffmpeg back.
+    for tool in ("ffmpeg.exe", "ffprobe.exe", "LICENSE.txt"):
+        (tmp_path / tool).write_bytes(b"")
+    monkeypatch.setenv("FFMPEG_DIR", str(tmp_path))
+    ((_, analysis),) = run_spec(monkeypatch, tmp_path).calls["Analysis"]
+    assert not analysis.get("binaries")
+    assert all(str(tmp_path) not in source for source, _dest in analysis["datas"])
+    assert not (WIN / "rth_bundled_ffmpeg.py").exists()
 
 
-# --- runtime hook, launcher, licence files --------------------------------------------------
-
-
-@pytest.mark.parametrize("bundled", [True, False])
-def test_runtime_hook_puts_bundled_ffmpeg_first_on_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bundled: bool
-) -> None:
-    if bundled:
-        (tmp_path / "ffmpeg").mkdir()
-        (tmp_path / "ffmpeg" / "ffmpeg.exe").write_bytes(b"")
-    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    monkeypatch.setenv("PATH", "/usr/bin")
-    runpy.run_path(str(WIN / "rth_bundled_ffmpeg.py"))
-    expected = [str(tmp_path / "ffmpeg"), "/usr/bin"] if bundled else ["/usr/bin"]
-    assert os.environ["PATH"].split(os.pathsep) == expected
+# --- launcher, licence files, build script --------------------------------------------------
 
 
 def test_launcher_runs_the_cli_main() -> None:
@@ -378,12 +347,17 @@ def test_licence_texts_and_notice() -> None:
         .startswith("GNU GENERAL PUBLIC LICENSE")
     )
     notice = (WIN / "NOTICE.txt").read_text(encoding="utf-8")
-    assert "Source offer" in notice and "replaceable" in notice and "three years" in notice
+    assert "replaceable" in notice and "three years" in notice  # the Qt LGPL offer stays
+    # BF8: ffmpeg is not included, so no GPL source offer; the notice says how to get it
+    assert "not included" in notice and "winget install Gyan.FFmpeg" in notice
+    assert "Source offer" not in notice and "ffmpeg-version" not in notice
 
 
-def test_build_script_checks_ffmpeg_before_building_and_downloads_nothing() -> None:
+def test_build_script_needs_no_ffmpeg_and_downloads_nothing() -> None:
     script = (WIN / "build-windows.ps1").read_text(encoding="utf-8")
-    assert script.index("check_ffmpeg_build.py") < script.index("pyinstaller")
+    code = "\n".join(ln for ln in script.splitlines() if not ln.lstrip().startswith("#"))
+    assert "param(" not in code and "FfmpegDir" not in code and "FFMPEG_DIR" not in code
+    assert "check_ffmpeg_build" not in code
     assert "chromecastplaylist.spec" in script and "chromecastplaylist.iss" in script
     assert not re.search(r"Invoke-WebRequest|curl|wget|Start-BitsTransfer", script)
 
@@ -418,37 +392,6 @@ def test_check_script_old_ffprobe_and_nonfree_fail() -> None:
     assert any(
         "subtitles" in p for p in check.problems(GOOD_VERSION, PROBE_VERSION, only_ass, ENCODERS)
     )
-
-
-@pytest.mark.skipif(os.name != "posix", reason="the fake ffmpeg.exe is a shell script")
-def test_spec_stops_on_failing_ffmpeg_and_accepts_copying_name(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    ffmpeg_dir = fake_ffmpeg(tmp_path / "a" / "bin", licence=False)
-    (ffmpeg_dir.parent / "COPYING.LGPLv2.1").write_text("x")
-    rec = run_spec(monkeypatch, tmp_path, ffmpeg_dir)
-    ((_, analysis),) = rec.calls["Analysis"]
-    assert ("COPYING.LGPLv2.1", "licenses/ffmpeg") in {
-        (Path(s).name, d) for s, d in analysis["datas"]
-    }
-    broken = fake_ffmpeg(tmp_path / "b" / "bin")
-    _script(broken / "ffmpeg.exe", "exit 1")
-    with pytest.raises(subprocess.CalledProcessError):
-        run_spec(monkeypatch, tmp_path, broken)
-
-
-def test_spec_rejects_empty_ffmpeg_dir_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    with pytest.raises(SystemExit):
-        run_spec(monkeypatch, tmp_path, Path())
-
-
-def test_runtime_hook_with_unset_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    (tmp_path / "ffmpeg").mkdir()
-    (tmp_path / "ffmpeg" / "ffmpeg.exe").write_bytes(b"")
-    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    monkeypatch.delenv("PATH", raising=False)
-    runpy.run_path(str(WIN / "rth_bundled_ffmpeg.py"))
-    assert os.environ["PATH"].split(os.pathsep)[0] == str(tmp_path / "ffmpeg")
 
 
 def test_iss_no_public_profile_and_uninstall_removes_both_rules() -> None:

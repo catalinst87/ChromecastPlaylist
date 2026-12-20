@@ -81,8 +81,9 @@ ChromecastPlaylist is Linux-first. A Windows installer recipe is available for t
 - A Chromecast or another Google Cast video receiver on the same local network as your computer.
 - Python 3.12+ and [uv](https://docs.astral.sh/uv/getting-started/installation/) for the source
   and command-line installs below. Flatpak and the Windows installer provide their own Python.
-- `ffmpeg` and `ffprobe` 4.4 or newer for source runs, wheels, and AppImage. On Debian or Ubuntu,
-  install both with `sudo apt install ffmpeg`. For software H.264 transcoding, text subtitle
+- `ffmpeg` and `ffprobe` 4.4 or newer for source runs, wheels, AppImage, and the Windows
+  installer (none of them include FFmpeg). On Debian or Ubuntu, install both with
+  `sudo apt install ffmpeg`; on Windows, with `winget install Gyan.FFmpeg`. For software H.264 transcoding, text subtitle
   burn-in, and HDR-to-SDR tone mapping, use a build with `libx264`, `libass`, and `libzimg`
   respectively. If needed, set a custom FFmpeg path in **Settings → Appearance → Advanced**.
 
@@ -129,8 +130,9 @@ packaging guide for access to other folders, runtime details, and the AppImage b
 [AppImage build steps](packaging/docs/linux.md#how-to-build-the-appimage)
 
 **Windows installer** is an untested Windows 10/11 x64 recipe. It uses uv, PyInstaller,
-Inno Setup 6, and a bundled GPL FFmpeg build. The guide covers prerequisites, build steps,
-firewall rules, and the optional long paths setting. [Windows packaging](packaging/docs/windows.md)
+and Inno Setup 6. It does not include FFmpeg: install it with `winget install Gyan.FFmpeg`. The
+guide covers prerequisites, build steps, FFmpeg, firewall rules, and the optional long paths
+setting. [Windows packaging](packaging/docs/windows.md)
 
 ## 📖 User guide
 

@@ -2,7 +2,7 @@
 
 Build a standalone application folder and an Inno Setup installer for Windows 10 or 11 x64.
 
-[Project README](../../README.md) · [Prerequisites](#prerequisites) · [Build](#build) · [Verify](#verify-on-windows) · [Linux guide](linux.md)
+[Project README](../../README.md) · [Prerequisites](#prerequisites) · [Build](#build) · [FFmpeg](#ffmpeg) · [Verify](#verify-on-windows) · [Linux guide](linux.md)
 
 > **Verification status.** This is an untested Windows recipe. The project checked the installer
 > configuration and exercised the PyInstaller spec with mocks on Linux. A Windows build and
@@ -14,23 +14,20 @@ Build a standalone application folder and an Inno Setup installer for Windows 10
   [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 - **Inno Setup 6** with `ISCC.exe` on `PATH` or in its default installation directory under
   `Program Files (x86)`. [Inno Setup](https://jrsoftware.org/isinfo.php)
-- **FFmpeg 4.4 or newer** for Windows x64, with `libass`, `libzimg`, and `libx264`. Obtain
-  a GPL build and extract both `ffmpeg.exe` and `ffprobe.exe` into the same folder. Keep its
-  `LICENSE` or `COPYING` in that folder or its parent. [BtbN builds](https://github.com/BtbN/FFmpeg-Builds/releases) ·
-  [Gyan builds](https://www.gyan.dev/ffmpeg/builds/)
+
+The build needs no FFmpeg: the installer does not include it. Users install FFmpeg themselves
+(see [FFmpeg](#ffmpeg)).
 
 ## Build
 
-In PowerShell, open the repository root. Change the example path to the folder containing
-`ffmpeg.exe` and `ffprobe.exe`.
+In PowerShell, open the repository root.
 
 ```powershell
-$ffmpegBin = 'C:\ffmpeg\bin'
-powershell.exe -ExecutionPolicy Bypass -File .\packaging\windows\build-windows.ps1 -FfmpegDir "$ffmpegBin"
+powershell.exe -ExecutionPolicy Bypass -File .\packaging\windows\build-windows.ps1
 ```
 
-The script checks FFmpeg, builds the application folder with PyInstaller, and passes the
-application version to Inno Setup. [Build script](../windows/build-windows.ps1)
+The script builds the application folder with PyInstaller and passes the application version
+to Inno Setup. [Build script](../windows/build-windows.ps1)
 
 | Output | Location |
 | --- | --- |
@@ -39,13 +36,27 @@ application version to Inno Setup. [Build script](../windows/build-windows.ps1)
 | Bundled runtime and licences | `dist\ChromecastPlaylist\_internal\` |
 | Installer | `dist\ChromecastPlaylist-<version>-setup.exe` |
 
-### Check FFmpeg separately
+## FFmpeg
 
-Use this command to validate the binaries before a full build. The check verifies the minimum
-version, required filters and encoder, and rejects builds configured with `--enable-nonfree`.
-It prints the detected licence and ends with `ok` on success.
+The app needs `ffmpeg` and `ffprobe` 4.4 or newer, with `libass`, `libzimg`, and `libx264` for
+text subtitle burn-in, HDR-to-SDR tone mapping, and software H.264 transcoding. The installer does
+not include them. Install them with winget, then restart the app (a running app does not see the
+new `PATH`):
 
 ```powershell
+winget install Gyan.FFmpeg
+```
+
+Or download a build yourself ([Gyan builds](https://www.gyan.dev/ffmpeg/builds/) ·
+[BtbN builds](https://github.com/BtbN/FFmpeg-Builds/releases)) and set the path to `ffmpeg.exe`
+in **Settings → Appearance → Advanced**. When FFmpeg is missing, the app shows the same advice.
+
+From a source checkout you can check an FFmpeg install for everything the app needs. The check
+verifies the minimum version, required filters and encoder, prints the detected licence and ends
+with `ok` on success.
+
+```powershell
+$ffmpegBin = Split-Path (Get-Command ffmpeg.exe).Source
 uv run python scripts/check_ffmpeg_build.py `
   --ffmpeg (Join-Path $ffmpegBin 'ffmpeg.exe') `
   --ffprobe (Join-Path $ffmpegBin 'ffprobe.exe')
@@ -84,8 +95,10 @@ The installer build includes the optional `windows` extra for Windows media cont
 
 ## Verify on Windows
 
-1. **Check the bundle before installing.** With host FFmpeg off `PATH`, run these commands
-   with a local video. `probe` should work using the bundled binaries.
+1. **Check the bundle before installing.** With FFmpeg installed (see [FFmpeg](#ffmpeg)), run
+   these commands with a local video. Confirm `dist\ChromecastPlaylist\_internal\` contains no
+   `ffmpeg.exe` or `ffprobe.exe`. With FFmpeg off `PATH`, `probe` should fail with the
+   `winget install Gyan.FFmpeg` advice.
 
    ```powershell
    $cli = '.\dist\ChromecastPlaylist\chromecastplaylist-cli.exe'
@@ -112,20 +125,16 @@ The installer build includes the optional `windows` extra for Windows media cont
 ## Distribution and licences
 
 ChromecastPlaylist is MIT-licensed. The bundle ships replaceable PySide6/Qt libraries under
-LGPL-3.0 and FFmpeg as a separate GPL executable. The `_internal\licenses\` directory holds
-the license texts and notices, along with the exact FFmpeg version and build configuration.
-Python package licences are included in their `*.dist-info` directories.
-
-When publishing the installer, publish the bundled FFmpeg build's complete corresponding
-source alongside it, including compiled-in libraries and build scripts, as described in
-the bundled source offer. [Bundled notice](../windows/NOTICE.txt) · [Project licence](../../LICENSE)
+LGPL-3.0. It does not include FFmpeg, so it carries no FFmpeg licence or source obligation; the
+FFmpeg a user installs comes with its own licence. The `_internal\licenses\` directory holds the
+license texts and notices. Python package licences are included in their `*.dist-info`
+directories. [Bundled notice](../windows/NOTICE.txt) · [Project licence](../../LICENSE)
 
 ## Build files
 
 | File | Role |
 | --- | --- |
-| [PyInstaller spec](../windows/chromecastplaylist.spec) | Packages the GUI, CLI, Qt, web UI, FFmpeg and notices |
+| [PyInstaller spec](../windows/chromecastplaylist.spec) | Packages the GUI, CLI, Qt, web UI and notices (no FFmpeg) |
 | [Launcher](../windows/launcher.py) | Starts the application |
-| [FFmpeg runtime hook](../windows/rth_bundled_ffmpeg.py) | Puts the bundled FFmpeg folder first on `PATH` |
 | [Inno Setup definition](../windows/chromecastplaylist.iss) | Configures installation, shortcuts, firewall rules and long paths |
-| [FFmpeg checker](../../scripts/check_ffmpeg_build.py) | Checks versions, filters, encoder and build configuration |
+| [FFmpeg checker](../../scripts/check_ffmpeg_build.py) | Checks an installed FFmpeg: versions, filters, encoder and build configuration |

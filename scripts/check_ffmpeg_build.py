@@ -1,4 +1,4 @@
-"""Check that an ffmpeg/ffprobe build has what the app needs before it is bundled (M9.2).
+"""Check that an ffmpeg/ffprobe build has what the app needs (M9.2).
 
     python scripts/check_ffmpeg_build.py [--ffmpeg PATH] [--ffprobe PATH]
 
@@ -10,8 +10,8 @@ Checks (M9.2.1):
 - the build is redistributable (no ``--enable-nonfree``).
 
 Prints the licence the build falls under (GPL or LGPL, v2+ or v3) from its ``configuration`` line.
-Exit code 0 when every check passes, 1 otherwise. Run it on the machine that runs the tools (the
-Windows build script calls it with ``ffmpeg.exe``).
+Exit code 0 when every check passes, 1 otherwise. Run it on the machine that runs the tools. No
+package bundles ffmpeg (BF8); this checks the ffmpeg a user installed (for example on Windows).
 """
 
 import argparse

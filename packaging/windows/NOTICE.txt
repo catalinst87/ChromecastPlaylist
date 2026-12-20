@@ -5,21 +5,16 @@ The ChromecastPlaylist application code is under the MIT licence (LICENSE in thi
 This Windows build also contains third-party programs and libraries under their own licences.
 Their licence texts are in this folder ("licenses") and in the *.dist-info folders next to it.
 
-FFmpeg (ffmpeg.exe, ffprobe.exe in the "ffmpeg" folder)
--------------------------------------------------------
-FFmpeg is a separate program. ChromecastPlaylist only starts it as another process; the two are
-not linked. The bundled build is configured with --enable-gpl (it includes libx264), so it is
-under the GNU General Public License: version 3 if its configuration also has
---enable-version3, else version 2 or later. Its own licence file is in "licenses\ffmpeg".
-The exact version and configuration are in "licenses\ffmpeg\ffmpeg-version.txt".
+FFmpeg (not included)
+---------------------
+This Windows build does not include FFmpeg. ChromecastPlaylist starts the ffmpeg and ffprobe
+programs you install yourself, as separate processes; the two are not linked. Install them, for
+example with:
 
-Source offer: the complete corresponding source code of the bundled FFmpeg build (FFmpeg and the
-libraries compiled into it, with the build scripts) is published next to this installer on the
-project's release page. For at least three years after this release, anyone may also ask the
-project maintainers for a copy of that source, for no more than the cost of copying it.
+    winget install Gyan.FFmpeg
 
-You may replace ffmpeg.exe and ffprobe.exe with another build, or set your own ffmpeg in the
-app's settings.
+then restart the app, or set the path to ffmpeg in the app's settings (Settings > Appearance >
+Advanced). The FFmpeg you install comes with its own licence.
 
 Qt and PySide6 (the Qt6*.dll files and the PySide6 and shiboken6 folders)
 -------------------------------------------------------------------------
