@@ -8,7 +8,6 @@ import contextlib
 import logging
 import threading
 from collections.abc import Callable
-from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QObject, Qt, Signal
 from PySide6.QtWidgets import (
@@ -22,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from chromecastplaylist.core.errors import ChromecastPlaylistError, FfmpegError, user_text
-from chromecastplaylist.core.ffmpeg import find_tools
+from chromecastplaylist.core.ffmpeg import find_configured_tools
 from chromecastplaylist.core.packaging import (
     FfmpegGuidance,
     detect_packaging,
@@ -36,19 +35,10 @@ def _tr(text: str) -> str:
     return QCoreApplication.translate("FfmpegDialog", text)
 
 
-def tool_names(ffmpeg_path: str) -> tuple[str, str]:
-    """ffmpeg and ffprobe for the ``ffmpeg_path`` setting: "" = both on PATH, else ffprobe is
-    the file next to the chosen ffmpeg."""
-    if not ffmpeg_path:
-        return "ffmpeg", "ffprobe"
-    path = Path(ffmpeg_path)
-    return str(path), str(path.with_name("ffprobe" + path.suffix))
-
-
 def check_tools(ffmpeg_path: str) -> str | None:
     """None when ffmpeg and ffprobe are usable, else the error code. Blocking (short)."""
     try:
-        find_tools(*tool_names(ffmpeg_path))
+        find_configured_tools(ffmpeg_path)
     except ChromecastPlaylistError as exc:
         return exc.code
     return None

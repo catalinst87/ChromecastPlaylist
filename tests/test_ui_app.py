@@ -72,7 +72,7 @@ from chromecastplaylist.core.subtitles import SubtitleCache
 from chromecastplaylist.ui import main_window as main_window_mod
 from chromecastplaylist.ui.bridge import CoreBridge
 from chromecastplaylist.ui.derived import SwitchKind
-from chromecastplaylist.ui.ffmpeg_dialog import FfmpegDialog, ToolCheck, tool_names
+from chromecastplaylist.ui.ffmpeg_dialog import FfmpegDialog, ToolCheck, check_tools
 from chromecastplaylist.ui.main_window import MainWindow
 from chromecastplaylist.ui.notices import TOAST_CODES, ErrorBanner, error_hint
 from chromecastplaylist.ui.single_instance import SingleInstance
@@ -168,10 +168,66 @@ def test_closing_the_window_quits(monkeypatch: pytest.MonkeyPatch, window: MainW
 # ---- ffmpeg modal ---------------------------------------------------------------------------
 
 
-def test_tool_names() -> None:
-    assert tool_names("") == ("ffmpeg", "ffprobe")
-    assert tool_names("/opt/ff/bin/ffmpeg") == ("/opt/ff/bin/ffmpeg", "/opt/ff/bin/ffprobe")
-    assert tool_names("C:/ff/ffmpeg.exe")[1].endswith("ffprobe.exe")
+def test_check_tools_names_a_stale_ffmpeg_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # BF11: a deleted configured ffmpeg with nothing on the PATH gets its own code (and modal text).
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert check_tools(str(tmp_path / "gone" / "ffmpeg")) == "ffmpeg_path_missing"
+    assert check_tools("") == "ffmpeg_missing"
+    assert "ffmpeg_path_missing" in FFMPEG_CODES
+
+
+def _ffmpeg_on_path(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    """Good fake ffmpeg and ffprobe (6.1) as the only tools on the PATH."""
+    directory.mkdir()
+    for tool in ("ffmpeg", "ffprobe"):
+        script = directory / tool
+        banner = f"{tool} version 6.1 Copyright (c) 2000-2023 the FFmpeg developers\n"
+        script.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write({banner!r})\n")
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(directory))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fake tools are shell-free scripts")
+def test_modal_retry_with_a_stale_path_uses_the_path_and_keeps_the_setting(
+    qtbot: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # BF11: ffmpeg installed after the modal opened; Retry finds it on the PATH, the stale
+    # setting is kept as it is (the dialog's ffmpeg_path is unchanged, so nothing is saved).
+    stale = str(tmp_path / "gone" / "ffmpeg")
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    dialog = FfmpegDialog(check_tools(stale) or "", stale)
+    qtbot.addWidget(dialog)
+    assert dialog.message.text() == user_text("ffmpeg_path_missing")
+    _ffmpeg_on_path(monkeypatch, tmp_path / "bin")
+    dialog.retry_button.click()
+    qtbot.waitUntil(lambda: dialog.result() == FfmpegDialog.DialogCode.Accepted)
+    assert dialog.ffmpeg_path == stale
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fake tools are shell-free scripts")
+async def test_real_core_tool_lookup_falls_back_from_a_stale_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # BF11: app.make_service's run-time lookup reads the setting and falls back to the PATH;
+    # with nothing there it raises ffmpeg_path_missing (the core turns it into an error event).
+    from chromecastplaylist.core.errors import FfmpegPathMissingError
+    from chromecastplaylist.core.settings import settings_path
+
+    stale = tmp_path / "gone" / "ffmpeg"
+    settings_path().parent.mkdir(parents=True, exist_ok=True)
+    settings_path().write_text(f'[ffmpeg]\npath = "{stale}"\n')
+    service = app_mod.make_service()
+    assert service.snapshot().settings.ffmpeg_path == str(stale)
+    _ffmpeg_on_path(monkeypatch, tmp_path / "bin")
+    tools = await service._get_tools()
+    assert tools.ffmpeg == str(tmp_path / "bin" / "ffmpeg")
+    service._tools = None  # what an ffmpeg error does: look up again
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    with pytest.raises(FfmpegPathMissingError):
+        await service._get_tools()
+    assert service.snapshot().settings.ffmpeg_path == str(stale)  # never rewritten
 
 
 def test_dialog_retry(qtbot: Any) -> None:

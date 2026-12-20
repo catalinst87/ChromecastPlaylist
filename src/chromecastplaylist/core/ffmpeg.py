@@ -19,10 +19,12 @@ import shutil
 import signal
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
 from chromecastplaylist.core import winjob
 from chromecastplaylist.core.errors import (
     FfmpegNotFoundError,
+    FfmpegPathMissingError,
     FfmpegTooOldError,
     FfmpegUnusableError,
 )
@@ -196,6 +198,46 @@ def find_tools(ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> FfmpegTools:
     else:
         log.info("using ffmpeg %s", version)
     return FfmpegTools(ffmpeg=ffmpeg_path, ffprobe=ffprobe_path, version=version, release=release)
+
+
+def tool_names(ffmpeg_path: str) -> tuple[str, str]:
+    """ffmpeg and ffprobe for the ``ffmpeg_path`` setting: "" = both on PATH, else ffprobe is
+    the file next to the chosen ffmpeg."""
+    if not ffmpeg_path:
+        return "ffmpeg", "ffprobe"
+    path = Path(ffmpeg_path)
+    return str(path), str(path.with_name("ffprobe" + path.suffix))
+
+
+def find_configured_tools(ffmpeg_path: str) -> FfmpegTools:
+    """:func:`find_tools` for the ``ffmpeg_path`` setting. Blocking.
+
+    A configured file that no longer exists falls back to ffmpeg/ffprobe on the PATH (BF11; the
+    setting is left as it is); with none there either,
+    :class:`~chromecastplaylist.core.errors.FfmpegPathMissingError` names the stale setting. A
+    configured file that exists but does not work keeps its own error (no fallback).
+    """
+    # os.path.exists never raises (Path.exists does on, for example, a too-long name)
+    if not ffmpeg_path or os.path.exists(ffmpeg_path):  # noqa: PTH110
+        return find_tools(*tool_names(ffmpeg_path))
+    name = Path(ffmpeg_path).name
+    log.warning("the configured ffmpeg %s does not exist; using ffmpeg from the PATH", name)
+    log.debug("configured ffmpeg not found: %s", ffmpeg_path)
+    try:
+        return find_tools()
+    except FfmpegNotFoundError as exc:
+        raise FfmpegPathMissingError(
+            "The ffmpeg file chosen in the settings was not found, and there is no "
+            f"{exc.tool} on the PATH either. Choose ffmpeg again in the settings, or clear the "
+            f"field and install ffmpeg. {install_hint()}",
+            tool=exc.tool,
+        ) from None
+
+
+async def find_configured_tools_async(ffmpeg_path: str) -> FfmpegTools:
+    """:func:`find_configured_tools` on the default executor, for use from the actor loop."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, find_configured_tools, ffmpeg_path)
 
 
 async def find_tools_async(ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe") -> FfmpegTools:

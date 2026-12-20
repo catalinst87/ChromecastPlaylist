@@ -101,6 +101,13 @@ class FfmpegNotFoundError(FfmpegError):
     code: ClassVar[str] = "ffmpeg_missing"
 
 
+class FfmpegPathMissingError(FfmpegNotFoundError):
+    """The ffmpeg file named by the ``ffmpeg_path`` setting does not exist, and ffmpeg is not on
+    the PATH either (BF11): the user must choose it again or clear the setting."""
+
+    code: ClassVar[str] = "ffmpeg_path_missing"
+
+
 class FfmpegUnusableError(FfmpegError):
     """The executable exists but does not behave like ffmpeg (not executable, hangs, other tool)."""
 
@@ -114,7 +121,13 @@ class FfmpegTooOldError(FfmpegError):
 
 
 FFMPEG_CODES: Final = frozenset(
-    {FfmpegError.code, FfmpegNotFoundError.code, FfmpegUnusableError.code, FfmpegTooOldError.code}
+    {
+        FfmpegError.code,
+        FfmpegNotFoundError.code,
+        FfmpegPathMissingError.code,
+        FfmpegUnusableError.code,
+        FfmpegTooOldError.code,
+    }
 )  # ffmpeg/ffprobe cannot be used; the desktop answers with the "ffmpeg is needed" modal
 
 
@@ -801,6 +814,8 @@ USER_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "probe_timeout": "ffprobe took too long to read the file.",
         "ffmpeg_unavailable": "ffmpeg cannot be used. Install ffmpeg, then try again.",
         "ffmpeg_missing": "ffmpeg is not installed. Install it, then try again.",
+        "ffmpeg_path_missing": "The ffmpeg file chosen in Settings no longer exists. Choose "
+        "ffmpeg again, or clear the ffmpeg path in Settings to use the installed one.",
         "ffmpeg_unusable": "The ffmpeg that was found does not work. Install ffmpeg again.",
         "ffmpeg_too_old": "The installed ffmpeg is too old. Install a newer version.",
         "plan_not_playable": "This device cannot play any stream of the file.",

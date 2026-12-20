@@ -38,7 +38,7 @@ from chromecastplaylist.core.errors import (
     user_text,
 )
 from chromecastplaylist.core.extension_listener import ExtensionListener
-from chromecastplaylist.core.ffmpeg import FfmpegTools, find_tools_async
+from chromecastplaylist.core.ffmpeg import FfmpegTools, find_configured_tools_async
 from chromecastplaylist.core.logging import setup_logging
 from chromecastplaylist.core.packaging import desktop_id, install_extension
 from chromecastplaylist.core.paths import data_dir, ensure_dir
@@ -48,7 +48,7 @@ from chromecastplaylist.core.store import Store, default_db_path
 from chromecastplaylist.core.tempconfig import apply_temp_settings
 from chromecastplaylist.core.tempspace import process_temp_space
 from chromecastplaylist.ui.bridge import CoreBridge
-from chromecastplaylist.ui.ffmpeg_dialog import FfmpegDialog, ToolCheck, check_tools, tool_names
+from chromecastplaylist.ui.ffmpeg_dialog import FfmpegDialog, ToolCheck, check_tools
 from chromecastplaylist.ui.main_window import MainWindow
 from chromecastplaylist.ui.single_instance import SingleInstance
 from chromecastplaylist.ui.theme import Scheme, apply_theme
@@ -129,7 +129,7 @@ def make_service() -> CoreService:
     extension listener (FT2.3; always, on 127.0.0.1)."""
 
     async def tools() -> FfmpegTools:  # read at each lookup: a path chosen in the modal applies
-        return await find_tools_async(*tool_names(service.snapshot().settings.ffmpeg_path))
+        return await find_configured_tools_async(service.snapshot().settings.ffmpeg_path)
 
     listener = WebListener()  # the core makes it before it exists itself: core set below
     service = CoreService(

@@ -17,11 +17,14 @@ from chromecastplaylist.core import ffmpeg as ffmpeg_module
 from chromecastplaylist.core.errors import (
     FfmpegError,
     FfmpegNotFoundError,
+    FfmpegPathMissingError,
     FfmpegTooOldError,
     FfmpegUnusableError,
 )
 from chromecastplaylist.core.ffmpeg import (
     MIN_FFMPEG_VERSION,
+    find_configured_tools,
+    find_configured_tools_async,
     find_tools,
     find_tools_async,
     parse_version,
@@ -482,3 +485,158 @@ def test_find_tools_still_accepts_a_normal_tool(tmp_path: Path) -> None:
     wrapper = _script(tmp_path / "ffmpeg", banner)
     tools = find_tools(ffmpeg=wrapper, ffprobe=wrapper)
     assert tools.release == (6, 1)
+
+
+# ----------------------------------------------------------------------
+# BF11: the ffmpeg_path setting, and a configured file that no longer exists.
+
+
+def test_tool_names() -> None:
+    assert ffmpeg_module.tool_names("") == ("ffmpeg", "ffprobe")
+    assert ffmpeg_module.tool_names("/opt/ff/bin/ffmpeg") == (
+        "/opt/ff/bin/ffmpeg",
+        "/opt/ff/bin/ffprobe",
+    )
+    assert ffmpeg_module.tool_names("C:/ff/ffmpeg.exe")[1].endswith("ffprobe.exe")
+
+
+def _path_tools(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    """Good ffmpeg and ffprobe as the only tools on the PATH."""
+    directory.mkdir()
+    fake_tool(directory, "ffmpeg", banner("ffmpeg", "6.1"))
+    fake_tool(directory, "ffprobe", banner("ffprobe", "6.1"))
+    monkeypatch.setenv("PATH", str(directory))
+
+
+@posix_fakes
+def test_missing_configured_ffmpeg_falls_back_to_the_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _path_tools(monkeypatch, tmp_path / "bin")
+    stale = tmp_path / "gone" / "ffmpeg"
+    with caplog.at_level("DEBUG", logger="chromecastplaylist.core.ffmpeg"):
+        tools = find_configured_tools(str(stale))
+    assert tools.ffmpeg == str(tmp_path / "bin" / "ffmpeg")
+    assert tools.ffprobe == str(tmp_path / "bin" / "ffprobe")
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "ffmpeg" in warnings[0].getMessage()
+    assert str(tmp_path) not in warnings[0].getMessage()  # basename only above DEBUG
+    for record in caplog.records:
+        if record.levelno > 10:
+            assert str(tmp_path) not in record.getMessage()
+    assert any(str(stale) in r.getMessage() for r in caplog.records if r.levelname == "DEBUG")
+
+
+@posix_fakes
+async def test_missing_configured_ffmpeg_falls_back_async(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _path_tools(monkeypatch, tmp_path / "bin")
+    tools = await find_configured_tools_async(str(tmp_path / "gone" / "ffmpeg"))
+    assert tools.ffmpeg == str(tmp_path / "bin" / "ffmpeg")
+
+
+@posix_fakes
+@pytest.mark.parametrize("on_path", [(), ("ffmpeg",)])
+def test_missing_configured_ffmpeg_and_nothing_on_the_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_path: tuple[str, ...]
+) -> None:
+    empty = tmp_path / "bin"
+    empty.mkdir()
+    for tool in on_path:  # ffmpeg alone: ffprobe is still missing
+        fake_tool(empty, tool, banner(tool, "6.1"))
+    monkeypatch.setenv("PATH", str(empty))
+    with pytest.raises(FfmpegPathMissingError) as caught:
+        find_configured_tools(str(tmp_path / "gone" / "ffmpeg"))
+    error = caught.value
+    assert isinstance(error, FfmpegNotFoundError)  # callers catching "not found" still do
+    assert error.code == "ffmpeg_path_missing"
+    assert error.tool == ("ffprobe" if on_path else "ffmpeg")
+    assert "settings" in str(error) and str(tmp_path) not in str(error)
+
+
+@posix_fakes
+def test_existing_configured_ffmpeg_is_used_not_the_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _path_tools(monkeypatch, tmp_path / "bin")
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    ffmpeg = fake_tool(chosen, "ffmpeg", banner("ffmpeg", "7.0"))
+    fake_tool(chosen, "ffprobe", banner("ffprobe", "7.0"))
+    tools = find_configured_tools(ffmpeg)
+    assert tools.ffmpeg == ffmpeg and tools.ffprobe == str(chosen / "ffprobe")
+
+
+@posix_fakes
+@pytest.mark.parametrize(
+    ("version", "executable", "error"),
+    [
+        ("3.4", True, FfmpegTooOldError),  # too old: the user's choice, no fallback
+        (None, True, FfmpegUnusableError),  # another program
+        ("6.1", False, FfmpegNotFoundError),  # not executable: today's error, no fallback
+    ],
+)
+def test_existing_but_bad_configured_ffmpeg_keeps_its_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    version: str | None,
+    executable: bool,
+    error: type[Exception],
+) -> None:
+    _path_tools(monkeypatch, tmp_path / "bin")
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    ffmpeg = fake_tool(chosen, "ffmpeg", banner("ffmpeg", version) if version else "hello\n")
+    fake_tool(chosen, "ffprobe", banner("ffprobe", "6.1"))
+    if not executable:
+        Path(ffmpeg).chmod(0o644)
+    with pytest.raises(error) as caught:
+        find_configured_tools(ffmpeg)
+    assert not isinstance(caught.value, FfmpegPathMissingError)
+
+
+@posix_fakes
+def test_empty_setting_uses_the_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _path_tools(monkeypatch, tmp_path / "bin")
+    assert find_configured_tools("").ffmpeg == str(tmp_path / "bin" / "ffmpeg")
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    with pytest.raises(FfmpegNotFoundError) as caught:
+        find_configured_tools("")
+    assert type(caught.value) is FfmpegNotFoundError  # no stale-setting text without a setting
+
+
+@posix_fakes
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "dangling",  # a symlink whose target is gone counts as gone
+        "trailing/",  # a missing folder path with a trailing separator
+        "n" * 5000,  # name too long for the file system: os.path.exists is False, no OSError
+        "bad\x00name",  # a NUL byte: os.path.exists is False, no ValueError
+    ],
+)
+def test_odd_missing_configured_paths_fall_back_to_the_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, setting: str
+) -> None:
+    _path_tools(monkeypatch, tmp_path / "bin")
+    if setting == "dangling":
+        (tmp_path / "ffmpeg").symlink_to(tmp_path / "deleted-ffmpeg")
+        setting = str(tmp_path / "ffmpeg")
+    elif setting == "trailing/":
+        setting = str(tmp_path / "gone") + os.sep
+    assert find_configured_tools(setting).ffmpeg == str(tmp_path / "bin" / "ffmpeg")
+
+
+@posix_fakes
+def test_configured_ffmpeg_without_its_ffprobe_keeps_ffmpeg_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Only a missing configured ffmpeg falls back: a missing sibling ffprobe stays today's error.
+    _path_tools(monkeypatch, tmp_path / "bin")
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    ffmpeg = fake_tool(chosen, "ffmpeg", banner("ffmpeg", "6.1"))
+    with pytest.raises(FfmpegNotFoundError) as caught:
+        find_configured_tools(ffmpeg)
+    assert type(caught.value) is FfmpegNotFoundError and caught.value.tool == "ffprobe"
