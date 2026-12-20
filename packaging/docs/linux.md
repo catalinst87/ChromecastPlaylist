@@ -159,6 +159,40 @@ and icons under `PREFIX/share`. The raster icons go into the matching hicolor si
 up to 512 px, and the SVG goes into `hicolor/scalable/apps`. The desktop entry name also
 identifies the app for Wayland and MPRIS. The Flatpak build renames it to match the Flatpak app ID.
 
+## Licences
+
+ChromecastPlaylist is MIT-licensed. The AppImage and the Flatpak ship the unmodified, replaceable
+PySide6/Qt libraries under LGPL-3.0 and do not include FFmpeg. [install-data.sh](../linux/install-data.sh)
+installs the licence material into `PREFIX/share/licenses/NAME/`: the project
+[licence](../../LICENSE), [third-party notes](../../THIRD_PARTY.md), the
+[Linux notice](../linux/NOTICE.txt) (Qt source location, how to replace the libraries, FFmpeg not
+included) and the GPL-3.0 and LGPL-3.0 texts shared with the Windows build
+(`packaging/windows/licenses/`). The Flatpak also adds the MIT krb5 notice as `krb5-NOTICE.txt`.
+
+| Package | Licence folder |
+| --- | --- |
+| AppImage | `usr/share/licenses/chromecastplaylist/` (unpack with `--appimage-extract`) |
+| Flatpak | `/app/share/licenses/io.github.chromecastplaylist.ChromecastPlaylist/` |
+
+Python package licences stay in their `*.dist-info` folders in `site-packages`.
+
+The AppImage build removes the Python runtime's GPL-3 readline and gdbm libraries (the app does not
+use them), so the bundled Python has no `readline`, `dbm.gnu` or `dbm.ndbm` modules.
+
+Both Linux recipes also run [drop-gpl-qt.sh](../linux/drop-gpl-qt.sh) on the installed PySide6
+right after the pip install. It deletes the parts of the PySide6-Essentials wheel that Qt licenses
+only under the GPL-3 (Qt Virtual Keyboard, Qt Wayland Compositor, Qt Lottie Animation, Qt Quick
+Timeline, Qt QML Compiler: their libraries, plugins, QML folders and metatypes) and the Qt tools,
+which Qt licenses under the GPL-3 with the Qt GPL exception (`designer`, `assistant`, `linguist`,
+`lrelease`, `lupdate`, `svgtoqml`, `qmllint`, `qmlformat`, `qmlls`, and `rcc`, `uic`,
+`qmltyperegistrar`, `qmlcachegen`, `qmlimportscanner` in `Qt/libexec/`), plus Qt Designer's
+libraries (`libQt6Designer*`), the `QtDesigner` binding, the Designer plugins and the tools'
+translations. Given a second argument (the `bin` folder), it also deletes the wheel's `pyside6-*`
+launcher scripts there. The app uses only QtCore, QtGui, QtWidgets, QtSvg and QtNetwork and runs
+no Qt tool; the xcb and Wayland client plugins stay. The script stops the build if a newer wheel
+leaves a file named after one of these modules, or any program (an ELF file that is not a `.so`
+or `.o`), so update its list when that happens.
+
 ## Browser extension
 
 The wheel carries the browser extension (`extension/` in the source tree) inside the package as

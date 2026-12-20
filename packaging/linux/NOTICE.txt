@@ -1,0 +1,57 @@
+ChromecastPlaylist for Linux (AppImage and Flatpak): licences and source code
+==============================================================================
+
+The ChromecastPlaylist application code is under the MIT licence (LICENSE in this folder).
+The AppImage and the Flatpak also contain third-party programs and libraries under their own
+licences. The texts referred to below are in this folder:
+
+    AppImage: usr/share/licenses/chromecastplaylist/ inside the AppImage
+              (run the AppImage with --appimage-extract to unpack it into squashfs-root/)
+    Flatpak:  /app/share/licenses/io.github.chromecastplaylist.ChromecastPlaylist/ inside the
+              sandbox, or files/share/licenses/... under the app's folder from
+              "flatpak info --show-location io.github.chromecastplaylist.ChromecastPlaylist"
+
+FFmpeg (not included)
+---------------------
+Neither package includes FFmpeg. ChromecastPlaylist starts the ffmpeg and ffprobe programs as
+separate processes; they are not linked into the app. The AppImage uses the ffmpeg installed on
+your system (for example "sudo apt install ffmpeg" or "sudo dnf install ffmpeg"), or the path set
+in the app's settings (Settings > Appearance > Advanced). The Flatpak uses the ffmpeg of the
+Freedesktop runtime it runs on. Each FFmpeg comes with its own licence.
+
+Qt and PySide6 (the PySide6 and shiboken6 folders, including PySide6/Qt/lib)
+---------------------------------------------------------------------------
+Qt for Python (PySide6, Shiboken6) and the Qt libraries are used under the GNU Lesser General
+Public License version 3 (LGPL-3.0.txt, which refers to GPL-3.0.txt). They are the unmodified
+PySide6-Essentials and shiboken6 wheels from PyPI (see their *.dist-info folders for the
+version) and are separate shared libraries (libQt6*.so.6, *.abi3.so) loaded at run time: you may
+replace them with your own build of the same version. The build removes from the wheel the Qt
+modules that Qt licenses only under the GPL (Qt Virtual Keyboard, Qt Wayland Compositor, Qt
+Lottie Animation, Qt Quick Timeline, Qt QML Compiler) and the Qt developer tools (Qt Designer
+with its libraries and the QtDesigner module, Qt Assistant, Qt Linguist, lrelease, lupdate,
+svgtoqml, rcc, uic and the QML tools, licensed under the GPL with the Qt exception) with their
+pyside6-* launchers; the app does not use them, and nothing else in the wheel is changed. For the AppImage, unpack it with
+--appimage-extract, replace the files under squashfs-root/opt/python3.12/lib/python3.12/
+site-packages/ and start squashfs-root/AppRun. For the Flatpak, rebuild it from the manifest in
+the app's source (packaging/flatpak/) with your own PySide6. The source is available from
+https://download.qt.io/official_releases/QtForPython/ and
+https://download.qt.io/official_releases/qt/ , and on request from the project maintainers for
+at least three years after this release.
+
+Other Python packages
+---------------------
+pychromecast, zeroconf, aiohttp, pysubs2, charset-normalizer, platformdirs, segno, protobuf,
+dbus-fast and their dependencies: see the licence files in their *.dist-info folders in the
+site-packages folder (AppImage: opt/python3.12/lib/python3.12/site-packages/; Flatpak:
+/app/lib/python3.*/site-packages/). The icons are from Lucide (ISC licence, see THIRD_PARTY.md).
+
+Python
+------
+AppImage: the bundled CPython comes from the python-appimage project and is under the PSF
+License Agreement (opt/python3.12/lib/python3.12/LICENSE.txt); the system libraries it carries
+in usr/lib/ keep their own licences. Flatpak: Python comes from the Freedesktop runtime.
+
+MIT Kerberos (Flatpak only)
+---------------------------
+The Flatpak builds the MIT krb5 libraries (needed by QtNetwork) from the unmodified upstream
+release. Their copyright notice and licence are in krb5-NOTICE.txt in this folder.

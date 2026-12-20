@@ -189,6 +189,45 @@ def test_install_data_puts_files_where_desktops_look(tmp_path: Path) -> None:
         assert icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
+LICENCE_FILES = ("LICENSE", "THIRD_PARTY.md", "NOTICE.txt", "GPL-3.0.txt", "LGPL-3.0.txt")
+
+
+@pytest.mark.parametrize("name", [None, FLATPAK_APP_ID])
+def test_install_data_installs_the_licence_texts(tmp_path: Path, name: str | None) -> None:
+    """BF12: the AppImage (default name) and the Flatpak (app ID) carry the licences."""
+    subprocess.run([str(INSTALL_DATA), str(tmp_path), *([name] if name else [])], check=True)
+    folder = tmp_path / "share" / "licenses" / (name or DESKTOP_ID)
+    assert sorted(p.name for p in folder.iterdir()) == sorted(LICENCE_FILES)
+    assert (folder / "NOTICE.txt").read_bytes() == (
+        ROOT / "packaging/linux/NOTICE.txt"
+    ).read_bytes()
+    assert (folder / "LGPL-3.0.txt").read_text().lstrip().startswith("GNU LESSER GENERAL")
+
+
+def test_flatpak_installs_licences_under_its_app_id() -> None:
+    manifest = json.loads(MANIFEST.read_text())
+    krb5, module = manifest["modules"]
+    licences = f"${{FLATPAK_DEST}}/share/licenses/{manifest['id']}"
+    assert (
+        f"packaging/linux/install-data.sh ${{FLATPAK_DEST}} {manifest['id']}"
+        in (module["build-commands"])
+    )
+    # krb5's BSD-style licence asks binary copies to carry its NOTICE
+    assert any(f"{licences}/krb5-NOTICE.txt" in c for c in krb5["post-install"])
+    assert not any("licenses" in path for path in krb5["cleanup"] + manifest.get("cleanup", []))
+
+
+def test_linux_notice_covers_qt_and_ffmpeg() -> None:
+    notice = (ROOT / "packaging/linux/NOTICE.txt").read_text(encoding="utf-8")
+    for text in ("LGPL-3.0.txt", "GPL-3.0.txt", "replace", "three years", "download.qt.io"):
+        assert text in notice
+    assert "Neither package includes FFmpeg" in notice
+    assert f"/app/share/licenses/{FLATPAK_APP_ID}/" in notice
+    assert "usr/share/licenses/chromecastplaylist/" in notice
+    third_party = (ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+    assert "PySide6" in third_party and "LGPL-3.0" in third_party
+
+
 @pytest.mark.skipif(shutil.which("appstreamcli") is None, reason="no appstreamcli")
 def test_metainfo_validates() -> None:
     done = subprocess.run(
@@ -253,6 +292,177 @@ def test_appimage_recipe_pins_and_scripts_parse() -> None:
         ROOT / "packaging/linux/install-data.sh",
     ):
         subprocess.run(["sh", "-n", str(script)], check=True)
+
+
+def test_appimage_recipe_drops_gpl_runtime_libraries() -> None:
+    """BF12: the python-appimage runtime's GPL-3 readline/gdbm libraries and the extension
+    modules that load them are deleted after the pip install, before packing."""
+    src = BUILD.read_text(encoding="utf-8")
+    start = src.index("rm -f", src.index("pip install"))
+    removal = src[start : src.index("\n\n", start)]
+    assert src.index("pip install") < start < src.index('appimagetool.AppImage" --appimage')
+    for name in ("libreadline.so.7", "libgdbm.so.6", "libgdbm_compat.so.4"):
+        assert f'"$appdir/usr/lib/{name}"' in removal
+    for module in ("readline", "_gdbm", "_dbm"):
+        assert f"lib-dynload/{module}.cpython-" in removal
+
+
+DROP_GPL_QT = ROOT / "packaging/linux/drop-gpl-qt.sh"
+GPL_QT_NAME = re.compile(r"(?i)virtualkeyboard|compositor|lottie|timeline|qmlcompiler")
+
+
+def test_both_linux_recipes_drop_the_gpl_qt_modules() -> None:
+    """BF12: the AppImage and the Flatpak run the shared drop-gpl-qt.sh after the pip install."""
+    src = BUILD.read_text(encoding="utf-8")
+    call = src.index('"$root/packaging/linux/drop-gpl-qt.sh"')
+    assert src.index("pip install") < call < src.index('appimagetool.AppImage" --appimage')
+    args = src[call:].split("\n", 3)
+    assert args[1].strip().endswith('/site-packages/PySide6" \\')
+    assert args[2].strip() == '"$appdir/opt/python$PY_VERSION/bin"'
+    commands = json.loads(MANIFEST.read_text(encoding="utf-8"))["modules"][1]["build-commands"]
+    drop = (
+        "packaging/linux/drop-gpl-qt.sh ${FLATPAK_DEST}/lib/python3*/site-packages/PySide6"
+        " ${FLATPAK_DEST}/bin"
+    )
+    assert commands.index(drop) == 1 and commands[0].startswith("pip3 install")
+    subprocess.run(["sh", "-n", str(DROP_GPL_QT)], check=True)
+
+
+def _mirror(tree: Path, dest: Path) -> set[str]:
+    """Copy the file and folder names of an installed PySide6 as empty files."""
+    names = set()
+    for path in tree.rglob("*"):
+        rel = path.relative_to(tree).as_posix()
+        if path.is_dir() and not path.is_symlink():
+            (dest / rel).mkdir(parents=True, exist_ok=True)
+        else:
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            (dest / rel).touch()
+            names.add(rel)
+    return names
+
+
+QT_TOOLS = {
+    *("designer", "assistant", "linguist", "lrelease", "lupdate", "svgtoqml"),
+    *("qmllint", "qmlformat", "qmlls"),
+    *(f"Qt/libexec/{t}" for t in ("rcc", "uic", "qmltyperegistrar", "qmlcachegen")),
+    "Qt/libexec/qmlimportscanner",
+}
+# Qt Designer's libraries (GPL-3 with the Qt exception), its binding, plugins and tool translations
+QT_TOOL_PARTS = re.compile(
+    r"^(Qt/lib/libQt6Designer|Qt/metatypes/qt6designer|QtDesigner\.(abi3\.so|pyi)$"
+    r"|Qt/plugins/designer/|Qt/translations/(designer|assistant|linguist)_)"
+)
+
+
+def test_drop_gpl_qt_on_the_installed_wheel_layout(tmp_path: Path) -> None:
+    """Run on a copy of the installed PySide6-Essentials file names: every file of the five
+    GPL-only modules and every Qt tool goes, the modules the app uses and the Wayland client/xcb
+    plugins stay, and the pyside6-* launchers go from the given bin folder."""
+    import PySide6
+
+    pyside = tmp_path / "PySide6"
+    before = _mirror(Path(PySide6.__file__).parent, pyside)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("pyside6-uic", "pyside6-designer", "pyside6-qmllint", "pyside6-qml", "python3"):
+        (bin_dir / name).touch()
+    subprocess.run([str(DROP_GPL_QT), str(pyside), str(bin_dir)], check=True)
+    after = {p.relative_to(pyside).as_posix() for p in pyside.rglob("*") if p.is_file()}
+    gone = before - after
+    assert not any(GPL_QT_NAME.search(name) for name in after)
+    assert gone >= QT_TOOLS
+    assert not any(QT_TOOL_PARTS.search(name) for name in after)
+    # nothing else goes
+    assert all(GPL_QT_NAME.search(n) or n in QT_TOOLS or QT_TOOL_PARTS.search(n) for n in gone)
+    assert [p.name for p in bin_dir.iterdir()] == ["python3"]
+    for kept in (
+        *(f"Qt/lib/libQt6{m}.so.6" for m in ("Core", "Gui", "Widgets", "Svg", "Network")),
+        *(f"Qt{m}.abi3.so" for m in ("Core", "Gui", "Widgets", "Svg", "Network")),
+        "Qt/lib/libQt6WaylandClient.so.6",
+        "Qt/lib/libQt6WlShellIntegration.so.6",  # client-side wl-shell (qtbase, LGPL)
+        "Qt/lib/libQt6XcbQpa.so.6",
+        "Qt/plugins/platforms/libqwayland.so",
+        "Qt/plugins/platforms/libqxcb.so",
+        "Qt/plugins/platforms/libqoffscreen.so",
+        "Qt/plugins/wayland-shell-integration/libxdg-shell.so",
+        "Qt/plugins/platforminputcontexts/libibusplatforminputcontextplugin.so",
+        "Qt/plugins/imageformats/libqsvg.so",
+        "Qt/plugins/iconengines/libqsvgicon.so",
+        "Qt/lib/libQt6UiTools.so.6",  # QtUiTools and QtHelp are LGPL modules
+        "Qt/lib/libQt6Help.so.6",
+        "Qt/translations/qt_de.qm",
+    ):
+        assert kept in after, kept
+
+
+def test_drop_gpl_qt_stops_on_unknown_leftovers_and_on_a_wrong_folder(tmp_path: Path) -> None:
+    (tmp_path / "Qt/lib").mkdir(parents=True)
+    (tmp_path / "Qt/lib/libQt6Core.so.6").touch()
+    (tmp_path / "Qt/plugins/new").mkdir(parents=True)
+    (tmp_path / "Qt/plugins/new/libqtvirtualkeyboard2.so").touch()
+    done = subprocess.run([str(DROP_GPL_QT), str(tmp_path)], capture_output=True, text=True)
+    assert done.returncode == 1 and "libqtvirtualkeyboard2.so" in done.stderr
+    (tmp_path / "Qt/plugins/new/libqtvirtualkeyboard2.so").unlink()
+    # a new Qt tool (any ELF program) stops the build; object files and shared libraries do not
+    (tmp_path / "Qt/libexec").mkdir()
+    (tmp_path / "Qt/libexec/qsb").write_bytes(b"\x7fELF\x02\x01")
+    (tmp_path / "Qt/lib/libQt6Foo.so.6").write_bytes(b"\x7fELF\x02\x01")
+    (tmp_path / "Qt/lib/init.cpp.o").write_bytes(b"\x7fELF\x02\x01")
+    done = subprocess.run([str(DROP_GPL_QT), str(tmp_path)], capture_output=True, text=True)
+    assert done.returncode == 1 and "./Qt/libexec/qsb" in done.stderr
+    (tmp_path / "Qt/libexec/qsb").unlink()
+    subprocess.run([str(DROP_GPL_QT), str(tmp_path)], check=True)
+    done = subprocess.run([str(DROP_GPL_QT), str(tmp_path / "nope")], capture_output=True)
+    assert done.returncode == 1
+
+
+def test_drop_gpl_qt_paths_with_spaces_stay_inside_the_given_folders(tmp_path: Path) -> None:
+    """Folders with spaces work, a second run is a no-op, an empty BIN_DIR skips the launchers,
+    only pyside6-* goes from BIN_DIR, nothing outside the two folders is touched, and a
+    plain-text executable script (not ELF) does not stop the build."""
+    pyside = tmp_path / "site pk" / "PySide6"
+    (pyside / "Qt/lib").mkdir(parents=True)
+    (pyside / "Qt/lib/libQt6Core.so.6").touch()
+    (pyside / "Qt/libexec").mkdir()
+    (pyside / "Qt/libexec/rcc").write_bytes(b"\x7fELF\x02\x01")
+    (pyside / "Qt/libexec/helper.sh").write_text("#!/bin/sh\necho hi\n")
+    (pyside / "Qt/libexec/helper.sh").chmod(0o755)
+    bin_dir = tmp_path / "my bin"
+    bin_dir.mkdir()
+    for name in ("pyside6-uic", "pyside6-odd name", "python3"):
+        (bin_dir / name).touch()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "pyside6-keep").touch()
+    (tmp_path / "site pk" / "designer").touch()  # next to PySide6, not inside it
+
+    subprocess.run([str(DROP_GPL_QT), str(pyside), ""], check=True)  # empty BIN_DIR: skipped
+    assert sorted(p.name for p in bin_dir.iterdir()) == [
+        "pyside6-odd name",
+        "pyside6-uic",
+        "python3",
+    ]
+    assert not (pyside / "Qt/libexec/rcc").exists()
+    assert (pyside / "Qt/libexec/helper.sh").exists()
+    subprocess.run([str(DROP_GPL_QT), str(pyside), str(bin_dir)], check=True)
+    subprocess.run([str(DROP_GPL_QT), str(pyside), str(bin_dir)], check=True)  # idempotent
+    assert [p.name for p in bin_dir.iterdir()] == ["python3"]
+    assert (outside / "pyside6-keep").exists()
+    assert (tmp_path / "site pk" / "designer").exists()
+
+
+def test_linux_notice_paths_match_the_appimage_python() -> None:
+    """The AppImage paths the notice names follow the recipe's Python version."""
+    version = re.search(r"^PY_VERSION=(\S+)$", BUILD.read_text(encoding="utf-8"), re.M)
+    assert version
+    v = version.group(1)
+    notice = (ROOT / "packaging/linux/NOTICE.txt").read_text(encoding="utf-8")
+    assert f"opt/python{v}/lib/python{v}/site-packages/" in notice
+    assert f"opt/python{v}/lib/python{v}/LICENSE.txt" in notice
+    assert re.findall(r"python3\.\d+", notice) == [f"python{v}"] * len(
+        re.findall(r"python3\.\d+", notice)
+    )
 
 
 # --- browser extension shipped with the app (FT2.9) -------------------------------------------

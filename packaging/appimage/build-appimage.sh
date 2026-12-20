@@ -40,6 +40,18 @@ appdir="$work/squashfs-root"
 python="$appdir/opt/python$PY_VERSION/bin/python$PY_VERSION"
 "$python" -s -m pip install --no-cache-dir --no-warn-script-location "$work"/wheel/*.whl
 
+# Drop the runtime's GPL-3 libraries (readline, gdbm) and the extension modules that load them
+# (BF12): the app never imports them; dbm falls back to dbm.dumb, the REPL works without readline.
+rm -f "$appdir/usr/lib/libreadline.so.7" "$appdir/usr/lib/libgdbm.so.6" \
+    "$appdir/usr/lib/libgdbm_compat.so.4" \
+    "$appdir/opt/python$PY_VERSION/lib/python$PY_VERSION/lib-dynload/readline.cpython-"*.so \
+    "$appdir/opt/python$PY_VERSION/lib/python$PY_VERSION/lib-dynload/_gdbm.cpython-"*.so \
+    "$appdir/opt/python$PY_VERSION/lib/python$PY_VERSION/lib-dynload/_dbm.cpython-"*.so
+# ... and the GPL-3 Qt modules and Qt tools of the PySide6 wheel (shared with the Flatpak).
+"$root/packaging/linux/drop-gpl-qt.sh" \
+    "$appdir/opt/python$PY_VERSION/lib/python$PY_VERSION/site-packages/PySide6" \
+    "$appdir/opt/python$PY_VERSION/bin"
+
 # Replace the Python AppImage's own metadata with ours.
 rm -f "$appdir"/*.desktop "$appdir"/*.png "$appdir"/*.svg "$appdir/.DirIcon" "$appdir/AppRun"
 rm -rf "$appdir/usr/share/metainfo" "$appdir/usr/share/applications" "$appdir/usr/share/icons"

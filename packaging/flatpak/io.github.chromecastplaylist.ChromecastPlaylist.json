@@ -29,6 +29,9 @@
         "--without-keyutils",
         "--without-libedit"
       ],
+      "post-install": [
+        "install -Dm644 ../NOTICE ${FLATPAK_DEST}/share/licenses/io.github.chromecastplaylist.ChromecastPlaylist/krb5-NOTICE.txt"
+      ],
       "cleanup": [
         "/bin",
         "/sbin",
@@ -55,7 +58,8 @@
       },
       "build-commands": [
         "pip3 install --no-cache-dir --prefix=${FLATPAK_DEST} .",
-        "packaging/linux/install-data.sh ${FLATPAK_DEST}"
+        "packaging/linux/drop-gpl-qt.sh ${FLATPAK_DEST}/lib/python3*/site-packages/PySide6 ${FLATPAK_DEST}/bin",
+        "packaging/linux/install-data.sh ${FLATPAK_DEST} io.github.chromecastplaylist.ChromecastPlaylist"
       ],
       "sources": [
         {
