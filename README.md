@@ -3,7 +3,7 @@
 **Cast local videos to your TV.** Build a playlist, pick up where you left off, and control
 playback from your phone.
 
-[![Version](assets/badges/version.svg)](src/chromecastplaylist/__init__.py) &nbsp;[![Status: alpha](assets/badges/status.svg)](#project-status) &nbsp;[![Python 3.12 or newer](assets/badges/python.svg)](#requirements) &nbsp;[![Platforms: Linux and Windows (untested)](assets/badges/platform.svg)](#flatpak-appimage-and-windows-installer) &nbsp;[![MIT license](assets/badges/license.svg)](LICENSE)
+[![Version](assets/badges/version.svg)](src/chromecastplaylist/__init__.py) &nbsp;[![Status: alpha](assets/badges/status.svg)](#project-status) &nbsp;[![Python 3.12 or newer](assets/badges/python.svg)](#requirements) &nbsp;[![Platforms: Linux and Windows](assets/badges/platform.svg)](#flatpak-appimage-and-windows-installer) &nbsp;[![MIT license](assets/badges/license.svg)](LICENSE)
 
 <div align="center">
 
@@ -129,7 +129,8 @@ packaging guide for access to other folders, runtime details, and the AppImage b
 **AppImage** is a recipe for Linux x86_64. Running the image requires system FFmpeg and FUSE 2.
 [AppImage build steps](packaging/docs/linux.md#how-to-build-the-appimage)
 
-**Windows installer** is an untested Windows 10/11 x64 recipe. It uses uv, PyInstaller,
+**Windows installer** is a Windows 10/11 x64 recipe, checked on Windows 10 (install, start-up,
+scanning and casting to a Chromecast). It uses uv, PyInstaller,
 and Inno Setup 6. It does not include FFmpeg: install it with `winget install Gyan.FFmpeg`. The
 guide covers prerequisites, build steps, FFmpeg, firewall rules, and the optional long paths
 setting. [Windows packaging](packaging/docs/windows.md)

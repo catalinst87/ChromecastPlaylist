@@ -4,9 +4,9 @@ Build a standalone application folder and an Inno Setup installer for Windows 10
 
 [Project README](../../README.md) · [Prerequisites](#prerequisites) · [Build](#build) · [FFmpeg](#ffmpeg) · [Verify](#verify-on-windows) · [Linux guide](linux.md)
 
-> **Verification status.** This is an untested Windows recipe. The project checked the installer
-> configuration and exercised the PyInstaller spec with mocks on Linux. A Windows build and
-> device test are still pending. [Packaging tests](../../tests/test_windows_packaging.py)
+> **Verification status.** The installer has been built and checked on Windows 10: installation,
+> start-up, folder scanning and casting to a Chromecast work, and no console windows appear.
+> Windows 11 has not been checked yet. [Packaging tests](../../tests/test_windows_packaging.py)
 
 ## Prerequisites
 

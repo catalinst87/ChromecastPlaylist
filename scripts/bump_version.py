@@ -100,7 +100,7 @@ BADGES: tuple[tuple[str, tuple[tuple[str, str, str | None], ...]], ...] = (
     ("version", (("{version}", "#0f766e", None),)),
     ("status", (("alpha", "#c2410c", None),)),
     ("python", (("3.12+", "#3776ab", "python"),)),
-    ("platform", (("Linux", "#9a6700", "linux"), ("Windows (untested)", "#0067b8", "windows"))),
+    ("platform", (("Linux", "#9a6700", "linux"), ("Windows", "#0067b8", "windows"))),
     ("license", (("MIT", "#2f8132", None),)),
 )
 _NARROW = set("fijlrtI.,:;!|' ()")
