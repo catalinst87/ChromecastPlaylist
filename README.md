@@ -249,6 +249,14 @@ panel's **More** menu.
 panel, or press `Alt+Shift+Y`). The extension's switch turns everything off: no buttons on
 videos and no watching of video requests.
 
+![A demo video page with the extension's Send to app button in the top-right corner of the playing video](assets/screenshots/extension-send-button.png)
+
+*The **Send to app** button appears on the video while it plays.*
+
+<img src="assets/screenshots/extension-panel.png" width="360" alt="Extension panel, connected: playing on Living Room TV, Starfall Academy season 1 episode 7, a progress bar at 12:34 of 23:40, and episode 8 up next">
+
+*The panel shows what plays on the TV and which episode comes next.*
+
 Keep in mind:
 
 - **The browser must stay open.** The stream comes through your browser's session: the app
