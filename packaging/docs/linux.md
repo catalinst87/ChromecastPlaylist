@@ -96,7 +96,8 @@ that step with pinned build sources. [Flatpak manifest](../flatpak/io.github.chr
 
 - Use Linux x86_64 with glibc 2.28 or newer, `uv`, `curl`, `sha256sum`, and standard shell
   utilities. Allow about 1 GB of working space.
-- The script downloads and checks the SHA-256 digests of two tools before executing them.
+- The script downloads and checks the SHA-256 digests of two tools and six library packages
+  before using them.
   It also needs network access to install the wheel's dependencies and fetch the AppImage
   runtime if required. The build uses extraction mode, which works without FUSE.
 
@@ -104,10 +105,20 @@ that step with pinned build sources. [Flatpak manifest](../flatpak/io.github.chr
 | --- | --- | --- |
 | python-appimage | CPython 3.12.15, manylinux_2_28 x86_64 | Bundled Python |
 | appimagetool | 1.9.1, x86_64 | Packs the AppImage |
+| xcb-util-cursor (EPEL 8) | 0.1.3-9.el8 | `libxcb-cursor.so.0` for Qt's X11 plugin |
+| xcb-util-image, xcb-util-renderutil, xcb-util (AlmaLinux 8.10) | 0.4.0-9, 0.3.9-10, 0.4.0-10 (el8) | Libraries `libxcb-cursor` uses |
+| xcb-util-wm, xcb-util-keysyms (AlmaLinux 8.10) | 0.4.1-12, 0.4.0-7 (el8) | `libxcb-icccm.so.4`, `libxcb-keysyms.so.1` for Qt's X11 plugin |
 
 ```bash
 packaging/appimage/build-appimage.sh
 ```
+
+Qt 6.5 and newer needs `libxcb-cursor.so.0` to start on X11, and many desktops do not install
+it, or the other xcb-util libraries Qt links (icccm, keysyms, image, render-util, util). The
+script copies them out of the Enterprise Linux 8 RPMs (glibc 2.28 baseline, so no newer glibc is
+needed) into `PySide6/Qt/lib/`, next to Qt's X11 library, with
+[extract-rpm.py](../appimage/extract-rpm.py) (no `rpm2cpio` needed). Wayland sessions do not use
+them.
 
 The result is `dist/ChromecastPlaylist-<version>-x86_64.AppImage`. `CACHE_DIR` overrides the
 download cache (default `build/appimage-cache/`). `WORK_DIR` overrides the scratch directory
@@ -167,7 +178,12 @@ installs the licence material into `PREFIX/share/licenses/NAME/`: the project
 [licence](../../LICENSE), [third-party notes](../../THIRD_PARTY.md), the
 [Linux notice](../linux/NOTICE.txt) (Qt source location, how to replace the libraries, FFmpeg not
 included) and the GPL-3.0 and LGPL-3.0 texts shared with the Windows build
-(`packaging/windows/licenses/`). The Flatpak also adds the MIT krb5 notice as `krb5-NOTICE.txt`.
+(`packaging/windows/licenses/`). The Flatpak also adds the MIT krb5 notice as `krb5-NOTICE.txt`;
+the AppImage adds the MIT/X11 notices of the bundled xcb-util libraries as
+`xcb-util-cursor-COPYING.txt`, `xcb-util-image-COPYING.txt`, `xcb-util-renderutil-COPYING.txt`,
+`xcb-util-COPYING.txt`, `xcb-util-wm-COPYING.txt` and `xcb-util-keysyms-COPYING.txt`. The
+xcb-util-keysyms package ships no licence file, so the notice from its source is kept in
+`packaging/appimage/licenses/`.
 
 | Package | Licence folder |
 | --- | --- |

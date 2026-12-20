@@ -51,6 +51,17 @@ AppImage: the bundled CPython comes from the python-appimage project and is unde
 License Agreement (opt/python3.12/lib/python3.12/LICENSE.txt); the system libraries it carries
 in usr/lib/ keep their own licences. Flatpak: Python comes from the Freedesktop runtime.
 
+XCB utility libraries (AppImage only)
+------------------------------------
+Qt's X11 plugin needs the xcb-util libraries, and not every system installs all of them, so the
+AppImage carries them: libxcb-cursor.so.0, libxcb-image.so.0, libxcb-render-util.so.0,
+libxcb-util.so.1, libxcb-icccm.so.4 and libxcb-keysyms.so.1 in PySide6/Qt/lib/, unmodified from
+the Enterprise Linux 8 packages xcb-util-cursor (EPEL 8), xcb-util-image, xcb-util-renderutil,
+xcb-util, xcb-util-wm and xcb-util-keysyms. They are under MIT/X11-style licences; their
+copyright notices are xcb-util-cursor-COPYING.txt, xcb-util-image-COPYING.txt,
+xcb-util-renderutil-COPYING.txt, xcb-util-COPYING.txt, xcb-util-wm-COPYING.txt and
+xcb-util-keysyms-COPYING.txt in this folder. The source is at https://xcb.freedesktop.org/ . The Flatpak gets them from its runtime.
+
 MIT Kerberos (Flatpak only)
 ---------------------------
 The Flatpak builds the MIT krb5 libraries (needed by QtNetwork) from the unmodified upstream

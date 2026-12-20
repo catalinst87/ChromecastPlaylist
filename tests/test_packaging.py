@@ -1,9 +1,13 @@
 """M9.4: packaging detection, missing-ffmpeg guidance, and the static packaging files."""
 
+import gzip
 import json
+import lzma
 import re
 import shutil
+import struct
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -305,6 +309,122 @@ def test_appimage_recipe_drops_gpl_runtime_libraries() -> None:
         assert f'"$appdir/usr/lib/{name}"' in removal
     for module in ("readline", "_gdbm", "_dbm"):
         assert f"lib-dynload/{module}.cpython-" in removal
+
+
+XCB_LIBS = {
+    "xcb-util-cursor": "libxcb-cursor.so.0",
+    "xcb-util-image": "libxcb-image.so.0",
+    "xcb-util-renderutil": "libxcb-render-util.so.0",
+    "xcb-util": "libxcb-util.so.1",
+    "xcb-util-wm": "libxcb-icccm.so.4",
+    "xcb-util-keysyms": "libxcb-keysyms.so.1",
+}
+
+
+def test_appimage_bundles_the_xcb_util_libraries_for_qt() -> None:
+    """BF13: Qt 6.5+'s xcb plugin needs libxcb-cursor and the other xcb-util libraries; the
+    recipe pins EL8 (glibc 2.28) RPMs, copies the libraries next to libQt6XcbQpa and ships their
+    notices (xcb-util-keysyms has none in its RPM: a committed copy)."""
+    src = BUILD.read_text(encoding="utf-8")
+    for var in ("CURSOR", "IMAGE", "RENDERUTIL", "UTIL", "WM", "KEYSYMS"):
+        assert re.search(rf"^XCB_{var}_SHA256=[0-9a-f]{{64}}$", src, re.M)
+        assert re.search(rf"^XCB_{var}_URL=\S+\.el8\.x86_64\.rpm$", src, re.M)
+        assert f'fetch "$XCB_{var}_URL" "$XCB_{var}_SHA256"' in src
+    loop = src.index("for pkg in xcb-util-cursor:")
+    assert src.index('drop-gpl-qt.sh"') < loop < src.index('appimagetool.AppImage" --appimage')
+    for name, lib in XCB_LIBS.items():
+        assert f"{name}:{lib}" in src
+    assert re.search(r'^qtlib="\$appdir/opt/\S+/site-packages/PySide6/Qt/lib"$', src, re.M)
+    assert '"./usr/share/licenses/$name/COPYING=$licences/$name-COPYING.txt"' in src
+    keysyms = ROOT / "packaging/appimage/licenses/xcb-util-keysyms-COPYING.txt"
+    assert f'cp "$root/{keysyms.relative_to(ROOT)}" "$licences/"' in src
+    assert "Permission is hereby granted" in keysyms.read_text(encoding="utf-8")
+    assert "LD_LIBRARY_PATH" not in (ROOT / "packaging/appimage/AppRun").read_text()
+    third_party = (ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+    notice = (ROOT / "packaging/linux/NOTICE.txt").read_text(encoding="utf-8")
+    for name in XCB_LIBS:
+        assert f"{name}-COPYING.txt" in notice
+        assert name in third_party
+
+
+def _cpio_entry(name: str, mode: int, data: bytes) -> bytes:
+    fields = [0, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name) + 1, 0]
+    head = b"070701" + b"".join(b"%08X" % f for f in fields) + name.encode() + b"\0"
+    return head + b"\0" * (-len(head) % 4) + data + b"\0" * (-len(data) % 4)
+
+
+def _rpm(archive: bytes, *, compress: str = "xz", sig_index: int = 1) -> bytes:
+    def header(count: int, size: int) -> bytes:
+        return (
+            b"\x8e\xad\xe8\x01\0\0\0\0"
+            + struct.pack(">II", count, size)
+            + b"\0" * (16 * count + size)
+        )
+
+    signature = header(sig_index, 5)  # 16 + 16 + 5 bytes: needs padding to 8
+    body = lzma.compress(archive) if compress == "xz" else gzip.compress(archive)
+    lead = b"\xed\xab\xee\xdb" + b"\0" * 92
+    return lead + signature + b"\0" * (-len(signature) % 8) + header(2, 9) + body
+
+
+@pytest.mark.parametrize("compress", ["xz", "gzip"])
+def test_extract_rpm_copies_regular_files(tmp_path: Path, compress: str) -> None:
+    archive = (
+        _cpio_entry("./usr/lib64", 0o040755, b"")
+        + _cpio_entry("./usr/lib64/libx.so.0.0.0", 0o100755, b"\x7fELF-odd")
+        + _cpio_entry("./usr/lib64/libx.so.0", 0o120777, b"libx.so.0.0.0")
+        + _cpio_entry("./usr/share/licenses/x/COPYING", 0o100644, b"MIT text\n")
+        + _cpio_entry("TRAILER!!!", 0, b"")
+    )
+    rpm = tmp_path / "x.rpm"
+    rpm.write_bytes(_rpm(archive, compress=compress))
+    script = [sys.executable, "-I", str(ROOT / "packaging/appimage/extract-rpm.py"), str(rpm)]
+    out = tmp_path / "out dir"
+    subprocess.run(
+        [
+            *script,
+            f"./usr/lib64/libx.so.0.0.0={out}/lib/libx.so.0",
+            f"./usr/share/licenses/x/COPYING={out}/x-COPYING.txt",
+        ],
+        check=True,
+    )
+    assert (out / "lib/libx.so.0").read_bytes() == b"\x7fELF-odd"
+    assert (out / "x-COPYING.txt").read_bytes() == b"MIT text\n"
+    # a symlink or a missing member fails the build; bad input exits non-zero
+    for member in ("./usr/lib64/libx.so.0", "./usr/lib64/nope"):
+        run = subprocess.run([*script, f"{member}={out}/y"], capture_output=True, text=True)
+        assert run.returncode == 1 and member in run.stderr
+    assert not (out / "y").exists()
+    assert subprocess.run([*script], capture_output=True).returncode == 2
+    rpm.write_bytes(b"not an rpm" * 20)
+    assert subprocess.run([*script, f"a={out}/z"], capture_output=True).returncode != 0
+
+
+def test_extract_rpm_rejects_bad_packages_without_writing(tmp_path: Path) -> None:
+    """BF13: a zstd payload (newer RPMs), a truncated download or a directory member fails the
+    build instead of writing a broken or empty library."""
+    archive = (
+        _cpio_entry("./usr/lib64", 0o040755, b"")
+        + _cpio_entry("./usr/lib64/libx.so.0.0.0", 0o100755, b"\x7fELF" * 64)
+        + _cpio_entry("TRAILER!!!", 0, b"")
+    )
+    good = _rpm(archive)
+    body = lzma.compress(archive)
+    zstd = good[: -len(body)] + b"\x28\xb5\x2f\xfd" + body[4:]
+    script = [sys.executable, "-I", str(ROOT / "packaging/appimage/extract-rpm.py")]
+    dest = tmp_path / "out" / "lib"
+    cases = {
+        "zstd": (zstd, "./usr/lib64/libx.so.0.0.0"),
+        "truncated payload": (good[:-20], "./usr/lib64/libx.so.0.0.0"),
+        "truncated header": (good[:120], "./usr/lib64/libx.so.0.0.0"),
+        "directory member": (good, "./usr/lib64"),
+    }
+    for case, (data, member) in cases.items():
+        rpm = tmp_path / "x.rpm"
+        rpm.write_bytes(data)
+        run = subprocess.run([*script, str(rpm), f"{member}={dest}"], capture_output=True)
+        assert run.returncode != 0, case
+        assert not dest.exists(), case
 
 
 DROP_GPL_QT = ROOT / "packaging/linux/drop-gpl-qt.sh"
