@@ -8,6 +8,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import threading
 import tomllib
 from pathlib import Path
@@ -1046,3 +1047,37 @@ def test_new_item_opened_while_paused_then_position_change_in_loading_plays(
         wait(lambda: core.snap.state is PlayerState.PLAYING)
     finally:
         core.service.shutdown()
+
+
+# ---- BF11.2: the default tool lookup follows the core's own ffmpeg_path setting -------------
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fake tools are shell-free scripts")
+def test_default_tool_lookup_follows_the_ffmpeg_path_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # CoreDeps(tools=None): the configured ffmpeg; a changed setting is used at the next
+    # lookup; an empty setting is the plain PATH lookup (as find_tools_async was).
+    from chromecastplaylist.core.service import CoreDeps
+    from fake_cast import FakeCastAdapter, FakeDiscovery
+    from helpers.cli import fake_ffmpeg_dir
+
+    chosen = fake_ffmpeg_dir(tmp_path / "chosen")
+    other = fake_ffmpeg_dir(tmp_path / "other")
+    on_path = fake_ffmpeg_dir(tmp_path / "bin")
+    monkeypatch.setenv("PATH", str(on_path.parent))
+    service = CoreService(
+        CoreDeps(discovery=FakeDiscovery, adapter=FakeCastAdapter),
+        settings=Settings(ffmpeg_path=str(chosen)),
+    )
+    service.start()
+    try:
+        assert asyncio.run(service._get_tools()).ffmpeg == str(chosen)
+        service.dispatch(UpdateSettings(ffmpeg_path=str(other)))
+        assert service.flush()
+        assert asyncio.run(service._get_tools()).ffmpeg == str(other)
+        service.dispatch(UpdateSettings(ffmpeg_path=""))
+        assert service.flush()
+        assert asyncio.run(service._get_tools()).ffmpeg == str(on_path)
+    finally:
+        service.shutdown()

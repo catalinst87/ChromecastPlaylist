@@ -814,8 +814,8 @@ USER_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "probe_timeout": "ffprobe took too long to read the file.",
         "ffmpeg_unavailable": "ffmpeg cannot be used. Install ffmpeg, then try again.",
         "ffmpeg_missing": "ffmpeg is not installed. Install it, then try again.",
-        "ffmpeg_path_missing": "The ffmpeg file chosen in Settings no longer exists. Choose "
-        "ffmpeg again, or clear the ffmpeg path in Settings to use the installed one.",
+        "ffmpeg_path_missing": "The ffmpeg file you chose no longer exists, and ffmpeg is not "
+        "installed. Choose the ffmpeg file again, or install ffmpeg, then try again.",
         "ffmpeg_unusable": "The ffmpeg that was found does not work. Install ffmpeg again.",
         "ffmpeg_too_old": "The installed ffmpeg is too old. Install a newer version.",
         "plan_not_playable": "This device cannot play any stream of the file.",

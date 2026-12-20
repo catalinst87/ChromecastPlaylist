@@ -178,6 +178,17 @@ def test_check_tools_names_a_stale_ffmpeg_path(
     assert "ffmpeg_path_missing" in FFMPEG_CODES
 
 
+def test_stale_path_modal_text_names_only_actions_in_the_modal(qtbot: Any) -> None:
+    # BF11.2: the modal blocks Settings, so its text offers Choose ffmpeg... and Retry only.
+    dialog = FfmpegDialog("ffmpeg_path_missing", "/gone/ffmpeg", check=lambda _p: None)
+    qtbot.addWidget(dialog)
+    text = dialog.message.text()
+    assert text == user_text("ffmpeg_path_missing")
+    assert "settings" not in text.lower() and "clear" not in text.lower()
+    assert "Choose the ffmpeg file again" in text and "try again" in text
+    assert not dialog.choose_button.isHidden() and not dialog.retry_button.isHidden()
+
+
 def _ffmpeg_on_path(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
     """Good fake ffmpeg and ffprobe (6.1) as the only tools on the PATH."""
     directory.mkdir()

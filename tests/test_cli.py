@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -52,7 +53,9 @@ from helpers.cli import (  # noqa: F401
     Rig,
     _real_tools,
     clip,
+    configure_ffmpeg,
     dev,
+    fake_ffmpeg_dir,
     fake_probe,
     keys,
     needs_media,
@@ -410,6 +413,74 @@ def test_ffprobe_missing_at_run_time_is_exit_5(
     code, _, err = run(capsys, Rig(), "probe", str(clip))
     assert code == cli.EXIT_NO_FFMPEG
     assert "ffprobe was not found" in err
+
+
+# ---- BF11.2: ffmpeg from the ffmpeg_path setting ------------------------------------------
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fake tools are shell-free scripts")
+def test_cli_commands_use_the_ffmpeg_setting_and_fall_back_to_the_path(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, clip: Path
+) -> None:
+    # BF11.2: every command's default lookup reads ffmpeg_path like the desktop app does.
+    assert cli.Services().tools is cli.configured_tools
+    used: list[str] = []
+
+    async def recording_probe(path: Path, *, ffprobe: str) -> MediaInfo:
+        used.append(ffprobe)
+        return replace(media(), path=path)
+
+    monkeypatch.setattr(cli, "probe", recording_probe)
+    chosen = fake_ffmpeg_dir(tmp_path / "chosen")
+    on_path = fake_ffmpeg_dir(tmp_path / "bin")
+    monkeypatch.setenv("PATH", str(on_path.parent))
+    configure_ffmpeg(chosen)
+    assert run(capsys, None, "probe", str(clip))[0] == cli.EXIT_OK
+    shutil.rmtree(chosen.parent)  # the configured file is gone: the PATH copy (BF11.1)
+    assert run(capsys, None, "probe", str(clip))[0] == cli.EXIT_OK
+    assert used == [str(chosen.with_name("ffprobe")), str(on_path.with_name("ffprobe"))]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fake tools are shell-free scripts")
+def test_cli_deleted_ffmpeg_setting_and_nothing_on_the_path_is_exit_5(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, clip: Path
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    configure_ffmpeg(tmp_path / "gone" / "ffmpeg")
+    code, out, err = run(capsys, None, "probe", str(clip))
+    assert code == cli.EXIT_NO_FFMPEG
+    assert "The ffmpeg file chosen in the settings was not found" in err
+    assert str(tmp_path) not in err and out == ""
+
+
+@pytest.mark.parametrize(
+    ("content", "code", "exit_code"),
+    [
+        ("this is [ not toml\n", "config_unparsable", cli.EXIT_USAGE),
+        ("[server]\nport_first = 9000\nport_last = 8000\n", "port_range_invalid", cli.EXIT_CAST),
+    ],
+)
+@pytest.mark.parametrize("command", [("probe",), ("plan", "--profile", "gen1_2")])
+def test_cli_broken_settings_file_stops_probe_and_plan_with_a_clean_message(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    clip: Path,
+    content: str,
+    code: str,
+    exit_code: int,
+    command: tuple[str, ...],
+) -> None:
+    # BF11.2: the default lookup reads the settings file, so a broken one ends the command
+    # with its user text and code (no traceback, no probe run).
+    from chromecastplaylist.core.settings import settings_path
+
+    monkeypatch.setattr(cli, "probe", lambda *_a, **_k: pytest.fail("probe must not run"))
+    settings_path().parent.mkdir(parents=True, exist_ok=True)
+    settings_path().write_text(content, encoding="utf-8")
+    got, out, err = run(capsys, None, *command, str(clip))
+    assert got == exit_code
+    assert err.startswith("chromecastplaylist: error: ") and f"({code})" in err
+    assert "Traceback" not in err and out == ""
 
 
 # --------------------------------------------------------------------------------------

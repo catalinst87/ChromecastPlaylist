@@ -2,6 +2,7 @@
 
 import asyncio
 import shutil
+import sys
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
@@ -14,10 +15,11 @@ import pytest
 from chromecastplaylist import cli
 from chromecastplaylist.core.cast_adapter import DeviceInfo, DiscoveryKind, LoadRequest
 from chromecastplaylist.core.device_manager import Device
-from chromecastplaylist.core.ffmpeg import FfmpegTools
+from chromecastplaylist.core.ffmpeg import FfmpegTools, find_tools_async
 from chromecastplaylist.core.models import MediaInfo
 from chromecastplaylist.core.net import PortRange
 from chromecastplaylist.core.server import MediaServer
+from chromecastplaylist.core.settings import settings_path
 from fake_cast import FakeCastAdapter, FakeDiscovery
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -145,4 +147,21 @@ def clip(tmp_path: Path) -> Path:
 
 
 async def _real_tools() -> FfmpegTools:
-    return await cli.find_tools_async()
+    return await find_tools_async()
+
+
+def fake_ffmpeg_dir(directory: Path) -> Path:
+    """Good fake ffmpeg and ffprobe (6.1, shell-free scripts) in ``directory``; returns ffmpeg."""
+    directory.mkdir(parents=True)
+    for tool in ("ffmpeg", "ffprobe"):
+        script = directory / tool
+        banner = f"{tool} version 6.1 Copyright (c) 2000-2023 the FFmpeg developers\n"
+        script.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write({banner!r})\n")
+        script.chmod(0o755)
+    return directory / "ffmpeg"
+
+
+def configure_ffmpeg(path: Path) -> None:
+    """Write ``path`` as the ``ffmpeg_path`` setting into the (test-isolated) settings file."""
+    settings_path().parent.mkdir(parents=True, exist_ok=True)
+    settings_path().write_text(f'[ffmpeg]\npath = "{path}"\n', encoding="utf-8")

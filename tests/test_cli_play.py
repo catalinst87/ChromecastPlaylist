@@ -30,7 +30,11 @@ from chromecastplaylist.core.cast_adapter import (
     LoadRequest,
 )
 from chromecastplaylist.core.commands import SelectDevice, Stop
-from chromecastplaylist.core.errors import CastConnectError, FfmpegNotFoundError
+from chromecastplaylist.core.errors import (
+    CastConnectError,
+    FfmpegNotFoundError,
+    FfmpegPathMissingError,
+)
 from chromecastplaylist.core.events import Event, PlanChanged, PlanInfo, PlayerState
 from chromecastplaylist.core.ffmpeg import FfmpegTools
 from chromecastplaylist.core.models import MediaInfo
@@ -39,6 +43,7 @@ from chromecastplaylist.core.server import MediaServer
 from chromecastplaylist.core.service import CoreDeps, CoreService
 from decision_helpers import media
 from fake_cast import FakeCastAdapter, FakeDiscovery, wait_until
+from helpers.cli import configure_ffmpeg, fake_ffmpeg_dir
 from helpers.cli_play import (  # noqa: F401 - isolated is an autouse fixture
     Rig,
     clips,
@@ -456,6 +461,26 @@ def test_serve_runs_the_core_until_a_signal(
     assert rig.discovery.hosts == ["192.0.2.20"]
     assert rig.discovery.stopped
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler  # handler given back
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fake tools are shell-free scripts")
+async def test_serve_core_finds_ffmpeg_from_the_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # BF11.2: serve's core uses the default CLI lookup: the setting, then the PATH fallback.
+    chosen = fake_ffmpeg_dir(tmp_path / "chosen")
+    on_path = fake_ffmpeg_dir(tmp_path / "bin")
+    monkeypatch.setenv("PATH", str(on_path.parent))
+    configure_ffmpeg(chosen)
+    service = cli._core(Rig(tools=cli.Services().tools).services, [], web=True)
+    assert (await service._get_tools()).ffmpeg == str(chosen)
+    shutil.rmtree(chosen.parent)
+    service._tools = None  # what an ffmpeg error does: look up again
+    assert (await service._get_tools()).ffmpeg == str(on_path)
+    service._tools = None
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    with pytest.raises(FfmpegPathMissingError):
+        await service._get_tools()
 
 
 # ---- CoreService.flush (used by play) -----------------------------------------------------

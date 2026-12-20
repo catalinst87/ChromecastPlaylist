@@ -95,7 +95,7 @@ from chromecastplaylist.core.events import (
     Snapshot,
     StateChanged,
 )
-from chromecastplaylist.core.ffmpeg import FfmpegTools, find_tools_async
+from chromecastplaylist.core.ffmpeg import FfmpegTools, find_configured_tools
 from chromecastplaylist.core.logging import setup_logging
 from chromecastplaylist.core.loop_bridge import post_to_loop
 from chromecastplaylist.core.models import MediaInfo, PlayMode, PlayPlan
@@ -104,7 +104,7 @@ from chromecastplaylist.core.probe import probe
 from chromecastplaylist.core.reasons import explain_reasons
 from chromecastplaylist.core.server import MediaServer, content_type_for
 from chromecastplaylist.core.service import CoreDeps, CoreService
-from chromecastplaylist.core.settings import check_pin, settings_path
+from chromecastplaylist.core.settings import check_pin, load_settings, settings_path
 from chromecastplaylist.core.tempconfig import apply_temp_settings
 from chromecastplaylist.core.transcode import planned_audio_codec, remux
 from chromecastplaylist.web.server import WebListener
@@ -236,11 +236,21 @@ async def _terminal_keys() -> AsyncIterator[str]:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
 
 
+async def configured_tools() -> FfmpegTools:
+    """ffmpeg/ffprobe from the ``ffmpeg_path`` of the settings file, found the way the desktop
+    app finds them (BF11.2: a deleted configured file falls back to the PATH)."""
+
+    def find() -> FfmpegTools:
+        return find_configured_tools(load_settings(settings_path()).settings.ffmpeg_path)
+
+    return await asyncio.to_thread(find)
+
+
 @dataclass(frozen=True, slots=True)
 class Services:
     discovery: Callable[[], DeviceDiscovery] = PyChromecastDiscovery
     adapter: Callable[[], CastAdapter] = PyChromecastAdapter
-    tools: Callable[[], Awaitable[FfmpegTools]] = find_tools_async
+    tools: Callable[[], Awaitable[FfmpegTools]] = configured_tools
     server: Callable[[Device], MediaServer] = _default_server
     keys: Callable[[], AsyncIterator[str]] = _terminal_keys
     firmware: profile_probe.FirmwareReader = profile_probe.fetch_firmware

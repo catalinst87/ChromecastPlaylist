@@ -38,7 +38,6 @@ from chromecastplaylist.core.errors import (
     user_text,
 )
 from chromecastplaylist.core.extension_listener import ExtensionListener
-from chromecastplaylist.core.ffmpeg import FfmpegTools, find_configured_tools_async
 from chromecastplaylist.core.logging import setup_logging
 from chromecastplaylist.core.packaging import desktop_id, install_extension
 from chromecastplaylist.core.paths import data_dir, ensure_dir
@@ -128,13 +127,9 @@ def make_service() -> CoreService:
     web interface listener (M7.16; it runs while ``web_interface_enabled`` is on) and the browser
     extension listener (FT2.3; always, on 127.0.0.1)."""
 
-    async def tools() -> FfmpegTools:  # read at each lookup: a path chosen in the modal applies
-        return await find_configured_tools_async(service.snapshot().settings.ffmpeg_path)
-
     listener = WebListener()  # the core makes it before it exists itself: core set below
     service = CoreService(
         CoreDeps(
-            tools=tools,
             store=lambda: Store(default_db_path()),
             web=lambda: listener,
             extension=ExtensionListener,  # the browser extension's loopback listener (FT2.3)

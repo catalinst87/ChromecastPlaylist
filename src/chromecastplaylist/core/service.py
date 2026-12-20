@@ -263,7 +263,7 @@ from chromecastplaylist.core.events import (
     WebStreamSummary,
     profile_options,
 )
-from chromecastplaylist.core.ffmpeg import FfmpegTools, find_tools_async
+from chromecastplaylist.core.ffmpeg import FfmpegTools, find_configured_tools_async
 from chromecastplaylist.core.fingerprint import Fingerprinter
 from chromecastplaylist.core.hwaccel import EncoderChoice, choose_encoder_async
 from chromecastplaylist.core.logging import format_command
@@ -618,7 +618,8 @@ class CoreDeps:
 
     discovery: Callable[[], DeviceDiscovery] = PyChromecastDiscovery
     adapter: Callable[[], CastAdapter] = PyChromecastAdapter
-    tools: Callable[[], Awaitable[FfmpegTools]] = find_tools_async
+    # None: ffmpeg from this core's ``ffmpeg_path`` setting, as the desktop app and CLI (BF11.2)
+    tools: Callable[[], Awaitable[FfmpegTools]] | None = None
     encoder: Callable[[str, HardwareAccel], Awaitable[EncoderChoice]] = choose_encoder_async
     server: Callable[[Device], MediaServer] = media_server_for
     subtitle_cache: Callable[[], SubtitleCache] = SubtitleCache
@@ -3846,7 +3847,12 @@ class CoreService:
 
     async def _get_tools(self) -> FfmpegTools:
         if self._tools is None:
-            self._tools = await self._deps.tools()
+            find = self._deps.tools
+            self._tools = await (
+                find()
+                if find is not None
+                else find_configured_tools_async(self._snapshot.settings.ffmpeg_path)
+            )
         return self._tools
 
     # -- adapter and discovery events (actor loop) -------------------------------------
